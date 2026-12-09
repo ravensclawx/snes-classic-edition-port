@@ -15,7 +15,7 @@
 
 # Fetched by switch/build.sh (pinned commits)
 /engine/third_party/luajit21/
-/engine/third_party/fceumm/
+/engine/third_party/snes9x/
 
 # LuaJIT 2.0 build products (the vendored tree builds in place)
 /engine/third_party/luajit/src/luajit

@@ -29,7 +29,7 @@ pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 # decompiled sources, as the Switch build must (2.0 has no ARM64 backend).
 option(CLOVER_LUAJIT21 "Use system LuaJIT 2.1 and Lua sources" OFF)
 if(NINTENDO_SWITCH)
-  # Prebuilt by switch/build.sh: LuaJIT 2.1 (interpreter only) and FCEUmm.
+  # Prebuilt by switch/build.sh: LuaJIT 2.1 (interpreter only) and snes9x.
   add_custom_target(luajit)
   set(LUAJIT_INC ${CMAKE_SOURCE_DIR}/third_party/luajit21/src)
   set(LUAJIT_LIB ${LUAJIT_INC}/libluajit.a)
@@ -86,19 +86,19 @@ if(NINTENDO_SWITCH)
   # Everything lives on the SD card; Nintendo's files are never in the .nro.
   target_compile_definitions(clover-snes PRIVATE CLOVER_STATIC_CORE
     CLOVER_DEFAULT_DATA="sdmc:/switch/clover-snes/data")
-  # FCEUmm's libnx build expects RetroArch to supply libretro-common.
-  set(LRC ${CMAKE_SOURCE_DIR}/third_party/fceumm/src/drivers/libretro/libretro-common)
+  # snes9x's libnx build expects RetroArch to supply libretro-common.
+  set(LRC ${CMAKE_SOURCE_DIR}/third_party/snes9x/libretro/libretro-common)
   add_library(retrocommon STATIC
     ${LRC}/compat/compat_strl.c ${LRC}/compat/compat_strcasestr.c ${LRC}/compat/compat_posix_string.c
     ${LRC}/compat/fopen_utf8.c ${LRC}/string/stdstring.c ${LRC}/encodings/encoding_utf.c
-    ${LRC}/streams/file_stream.c ${LRC}/vfs/vfs_implementation.c ${LRC}/file/file_path.c
-    ${LRC}/file/file_path_io.c ${LRC}/time/rtime.c)
-  target_include_directories(retrocommon PRIVATE ${LRC}/include)
-  target_compile_definitions(retrocommon PRIVATE HAVE_LIBNX SWITCH=1 __LIBRETRO__)
+    ${LRC}/encodings/encoding_deflate.c ${LRC}/encodings/encoding_crc32.c ${LRC}/streams/file_stream.c ${LRC}/streams/file_stream_transforms.c
+    ${LRC}/vfs/vfs_implementation.c ${LRC}/file/file_path.c ${LRC}/file/file_path_io.c ${LRC}/time/rtime.c)
+  target_include_directories(retrocommon PRIVATE ${LRC}/include ${LRC}/..)
+  target_compile_definitions(retrocommon PRIVATE HAVE_LIBNX SWITCH=1 __LIBRETRO__ HAVE_ZLIB)
   target_link_libraries(clover-snes PRIVATE
-    ${CMAKE_SOURCE_DIR}/third_party/fceumm/fceumm_libretro_libnx.a retrocommon
+    ${CMAKE_SOURCE_DIR}/third_party/snes9x/libretro/snes9x_libretro_libnx.a retrocommon z
     PkgConfig::SDL2 ${LUAJIT_LIB} nlohmann_json::nlohmann_json m)
-  nx_generate_nacp(clover-snes.nacp NAME "NES Classic Edition Port" AUTHOR "ravensclawx" VERSION "1.0.0")
+  nx_generate_nacp(clover-snes.nacp NAME "SNES Classic Edition Port" AUTHOR "ravensclawx" VERSION "1.0.0")
   nx_create_nro(clover-snes NACP clover-snes.nacp)
 else()
   target_link_libraries(clover-snes PRIVATE PkgConfig::SDL2 ${LUAJIT_LIB} nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS} m)

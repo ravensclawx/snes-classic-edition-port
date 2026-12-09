@@ -225,8 +225,11 @@ static int run(int argc, char** argv) {
         cfg.saveDir = paths.uiSaves();
         cfg.scriptRoot = scriptRoot;
         // As clover-mcp and the clover-ui wrapper pass them: titles, then
-        // the wrapper's vars, then the licences.
-        cfg.scriptFiles = {paths.menuLua(), paths.varsLua(), paths.rootfs + "/usr/share/legal/licenses.lua"};
+        // the wrapper's vars, then the licences (bytecode too: decompiled
+        // next to the scripts when the menu runs from sources).
+        std::string licenses = scriptRoot.empty() ? paths.rootfs + "/usr/share/legal/licenses.lua"
+                                                  : scriptRoot + "/legal/licenses.lua";
+        cfg.scriptFiles = {paths.menuLua(), paths.varsLua(), licenses};
         cfg.pathMap = {{"/var/lib/clover/profiles/0/", paths.persistent()},
                        {"/var/cache/clover/", paths.data + "/cache/"}};
         mcp::readDefaultLanguage(paths, cfg.language, cfg.region);
