@@ -37,9 +37,8 @@ float controlValue(const Input& in, int player, int control, bool prev) {
     auto ax = [&](Axis a) { return prev ? in.axisPrev(a, player) : in.axis(a, player); };
     switch (control) {
     case C_A: return btn(Btn::A);
-    // NES B: Xbox B and Xbox X both work (X sits where B is on the NES pad).
-    case C_B: return std::max(btn(Btn::B), btn(Btn::X));
-    case C_X: return 0;
+    case C_B: return btn(Btn::B);
+    case C_X: return btn(Btn::X);
     case C_Y: return btn(Btn::Y);
     case C_START: return btn(Btn::Plus);
     case C_SELECT: return btn(Btn::Minus);
@@ -192,9 +191,11 @@ int fu_cleanupPath(lua_State* L) {
     lua_pushstring(L, cleanup(luaL_checkstring(L, 1)).c_str());
     return 1;
 }
+// A path argument, console paths mapped to host ones.
+std::string P(lua_State* L, int i) { return remapPath(RT(L), luaL_checkstring(L, i)); }
 int fu_fileExists(lua_State* L) {
     std::error_code ec;
-    lua_pushboolean(L, fs::exists(luaL_checkstring(L, 1), ec));
+    lua_pushboolean(L, fs::exists(P(L, 1), ec));
     return 1;
 }
 int result(lua_State* L, const std::error_code& ec) {
@@ -210,9 +211,9 @@ int fu_copyFile(lua_State* L) {
     // A plain stream copy: libstdc++'s fs::copy_file needs syscalls that
     // Horizon (Switch) lacks.
     std::error_code ec;
-    fs::path dst = luaL_checkstring(L, 2);
+    fs::path dst = P(L, 2);
     fs::create_directories(dst.parent_path(), ec);
-    std::ifstream in(luaL_checkstring(L, 1), std::ios::binary);
+    std::ifstream in(P(L, 1), std::ios::binary);
     bool ok = (bool)in;
     if (ok) {
         std::ofstream out(dst, std::ios::binary | std::ios::trunc);
@@ -223,19 +224,19 @@ int fu_copyFile(lua_State* L) {
 }
 int fu_deleteFile(lua_State* L) {
     std::error_code ec;
-    fs::remove(luaL_checkstring(L, 1), ec);
+    fs::remove(P(L, 1), ec);
     return result(L, ec);
 }
 int fu_renameFile(lua_State* L) {
     std::error_code ec;
-    fs::path dst = luaL_checkstring(L, 2);
+    fs::path dst = P(L, 2);
     fs::create_directories(dst.parent_path(), ec);
     fs::remove(dst, ec);  // Horizon won't rename over an existing file
-    fs::rename(luaL_checkstring(L, 1), dst, ec);
+    fs::rename(P(L, 1), dst, ec);
     return result(L, ec);
 }
 int fu_readFile(lua_State* L) {
-    std::ifstream f(luaL_checkstring(L, 1), std::ios::binary);
+    std::ifstream f(P(L, 1), std::ios::binary);
     if (!f) {
         lua_pushnil(L);
         return 1;
@@ -248,18 +249,18 @@ int fu_readFile(lua_State* L) {
 }
 int fu_mkdir(lua_State* L) {
     std::error_code ec;
-    fs::create_directories(luaL_checkstring(L, 1), ec);
+    fs::create_directories(P(L, 1), ec);
     return result(L, ec);
 }
 int fu_deleteDirectory(lua_State* L) {
     std::error_code ec;
-    fs::remove_all(luaL_checkstring(L, 1), ec);
+    fs::remove_all(P(L, 1), ec);
     return result(L, ec);
 }
 int listDir(lua_State* L, bool dirs, const char* ext) {
     std::vector<std::string> names;
     std::error_code ec;
-    for (fs::directory_iterator i(luaL_checkstring(L, 1), ec), end; !ec && i != end; i.increment(ec)) {
+    for (fs::directory_iterator i(P(L, 1), ec), end; !ec && i != end; i.increment(ec)) {
         const auto& e = *i;
         std::error_code e2;
         if (dirs != e.is_directory(e2)) continue;
@@ -281,6 +282,77 @@ int listDir(lua_State* L, bool dirs, const char* ext) {
 int fu_listDirectories(lua_State* L) { return listDir(L, true, nullptr); }
 int fu_listDirectoryFiles(lua_State* L) { return listDir(L, false, nullptr); }
 int fu_listDirectoryFilesByExt(lua_State* L) { return listDir(L, false, luaL_checkstring(L, 2)); }
+
+// Recursive copy with plain streams (see fu_copyFile).
+bool copyTree(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    if (!fs::is_directory(from, ec)) return false;
+    fs::create_directories(to, ec);
+    for (fs::directory_iterator i(from, ec), end; !ec && i != end; i.increment(ec)) {
+        std::error_code e2;
+        fs::path dst = to / i->path().filename();
+        if (i->is_directory(e2)) {
+            if (!copyTree(i->path(), dst)) return false;
+        } else {
+            std::ifstream in(i->path(), std::ios::binary);
+            std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+            if (!in || !(out << in.rdbuf()) || !out.flush()) {
+                // An empty file copies as nothing read: still fine.
+                if (fs::file_size(i->path(), e2) != 0) return false;
+            }
+        }
+    }
+    return !ec;
+}
+int fu_copyDirectory(lua_State* L) {
+    lua_pushboolean(L, copyTree(P(L, 1), P(L, 2)));
+    return 1;
+}
+// copyDirectoryAsync(from, to, callback, context): copies now, calls
+// callback(job, ok, context) on the next update, as the console's worker would.
+int fu_copyDirectoryAsync(lua_State* L) {
+    bool ok = copyTree(P(L, 1), P(L, 2));
+    Runtime& rt = RT(L);
+    int cb = LUA_NOREF, ctx = LUA_NOREF;
+    if (lua_isfunction(L, 3)) {
+        lua_pushvalue(L, 3);
+        cb = luaL_ref(L, LUA_REGISTRYINDEX);
+        lua_pushvalue(L, 4);
+        ctx = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    static int job = 0;
+    int id = ++job;
+    if (cb != LUA_NOREF)
+        rt.defer([&rt, cb, ctx, ok, id] {
+            lua_State* L = rt.L();
+            lua_rawgeti(L, LUA_REGISTRYINDEX, cb);
+            lua_pushinteger(L, id);
+            lua_pushboolean(L, ok);
+            lua_rawgeti(L, LUA_REGISTRYINDEX, ctx);
+            if (lua_pcall(L, 3, 0, 0) != 0) {
+                std::fprintf(stderr, "[lua] copyDirectoryAsync callback: %s\n", lua_tostring(L, -1));
+                lua_pop(L, 1);
+            }
+            luaL_unref(L, LUA_REGISTRYINDEX, cb);
+            luaL_unref(L, LUA_REGISTRYINDEX, ctx);
+        });
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int fu_directoryExists(lua_State* L) {
+    std::error_code ec;
+    lua_pushboolean(L, fs::is_directory(P(L, 1), ec));
+    return 1;
+}
+int fu_renameDirectory(lua_State* L) {
+    std::error_code ec;
+    fs::path dst = P(L, 2);
+    fs::create_directories(dst.parent_path(), ec);
+    ec.clear();
+    fs::rename(P(L, 1), dst, ec);
+    lua_pushboolean(L, !ec);
+    return 1;
+}
 
 // ---------------------------------------------------------------- JSON
 
@@ -423,6 +495,37 @@ int app_getDataPath(lua_State* L) {
     return 1;
 }
 int app_noop(lua_State*) { return 0; }
+// The MCP's transition eventfds: we pass -1, so these are never really used.
+int app_eventFd(lua_State* L) {
+    lua_pushinteger(L, -1);
+    return 1;
+}
+// os.rename / os.remove with console paths mapped, like io.open.
+int os_rename(lua_State* L) {
+    std::string a = remapPath(RT(L), luaL_checkstring(L, 1)), b = remapPath(RT(L), luaL_checkstring(L, 2));
+    std::error_code ec;
+    fs::remove(b, ec);  // Horizon won't rename over an existing file
+    ec.clear();
+    fs::rename(a, b, ec);
+    if (ec) {
+        lua_pushnil(L);
+        lua_pushstring(L, ec.message().c_str());
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+int os_remove(lua_State* L) {
+    std::error_code ec;
+    bool ok = fs::remove(remapPath(RT(L), luaL_checkstring(L, 1)), ec);
+    if (!ok) {
+        lua_pushnil(L);
+        lua_pushstring(L, ec ? ec.message().c_str() : "No such file or directory");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
 
 int g_getScreenSize(lua_State* L) {
     lua_pushnumber(L, kCanvasW);
@@ -466,13 +569,16 @@ void registerSystemApi(lua_State* L) {
         {"deleteFile", fu_deleteFile}, {"renameFile", fu_renameFile}, {"readFile", fu_readFile},
         {"mkdir", fu_mkdir}, {"deleteDirectory", fu_deleteDirectory},
         {"listDirectories", fu_listDirectories}, {"listDirectoryFiles", fu_listDirectoryFiles},
-        {"listDirectoryFilesByExt", fu_listDirectoryFilesByExt}, {nullptr, nullptr}};
+        {"listDirectoryFilesByExt", fu_listDirectoryFilesByExt}, {"copyDirectory", fu_copyDirectory},
+        {"copyDirectoryAsync", fu_copyDirectoryAsync}, {"createDirectory", fu_mkdir},
+        {"directoryExists", fu_directoryExists}, {"renameDirectory", fu_renameDirectory}, {nullptr, nullptr}};
     static const luaL_Reg loc[] = {{"getText", loc_getText}, {"getLocale", loc_getLocale},
                                    {"getUserLocale", loc_getLocale}, {"setLocale", loc_setLocale},
                                    {"reloadStrings", loc_noop}, {"useUserLocale", loc_noop}, {nullptr, nullptr}};
     static const luaL_Reg app[] = {{"exit", app_exit}, {"setExitHandler", app_setExitHandler},
                                    {"resetExitHandler", app_resetExitHandler}, {"getDataPath", app_getDataPath},
-                                   {"setMaxFPS", app_noop}, {nullptr, nullptr}};
+                                   {"setMaxFPS", app_noop}, {"skipDraw", app_noop},
+                                   {"eventFdRead", app_eventFd}, {"eventFdWrite", app_eventFd}, {nullptr, nullptr}};
 
     setTable(L, "Input", input);
     setTable(L, "Save", save);
@@ -487,6 +593,12 @@ void registerSystemApi(lua_State* L) {
     lua_getfield(L, 1, "open");
     lua_pushcclosure(L, io_open, 1);
     lua_setfield(L, 1, "open");
+    lua_settop(L, 0);
+    lua_getglobal(L, "os");
+    lua_pushcfunction(L, os_rename);
+    lua_setfield(L, 1, "rename");
+    lua_pushcfunction(L, os_remove);
+    lua_setfield(L, 1, "remove");
     lua_settop(L, 0);
     lua_pushlightuserdata(L, nullptr);
     lua_setglobal(L, "JSON_NULL");

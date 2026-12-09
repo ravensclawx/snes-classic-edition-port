@@ -44,6 +44,11 @@ public:
     // 2 clamp); shares the base texture.
     TextureId sampledVariant(TextureId base, bool nearest, int wrapU, int wrapV);
     void destroyTexture(TextureId id);
+    // Offscreen targets (render-target cameras): draw into one with setTarget,
+    // then use it as a texture. setTarget(0) goes back to the canvas.
+    TextureId createRenderTarget(uint32_t w, uint32_t h, bool nearest = true);
+    void setTarget(TextureId id);
+    void clear(Color c);
 
     void setMaterial(const Material& m) { material_ = m; }
     // Draws after this are cut to the rect (x0, y0, x1, y1 in canvas pixels); nullptr: no cut.

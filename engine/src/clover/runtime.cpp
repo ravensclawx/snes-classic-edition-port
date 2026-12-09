@@ -464,10 +464,68 @@ void Runtime::collectUpdates(Node* n, double dt, std::vector<uint32_t>& out) {
                     }
             }
         }
+        if (c->type == CompType::Animator) advanceAnimator(static_cast<AnimatorComp*>(c.get()), dt);
         if (c->luaRef != LUA_NOREF) out.push_back(c->handle);
     }
     if (n->luaRef != LUA_NOREF && n->scriptType != "WorldNode") out.push_back(n->handle);
     for (auto& ch : n->children) collectUpdates(ch.get(), dt, out);
+}
+
+void Runtime::advanceAnimator(AnimatorComp* a, double dt, bool force) {
+    const SceneAnimation* sa = res_.sceneAnimation(a->animationId);
+    if (!sa) return;
+    if (a->playing || force) {
+        a->time += dt * a->speed;
+        double d = sa->duration;
+        if (a->time >= d || a->time < 0) {
+            if (a->looped && d > 0) {
+                a->time = std::fmod(a->time, d);
+                if (a->time < 0) a->time += d;
+            } else {
+                a->time = std::clamp(a->time, 0.0, d);
+                a->playing = false;
+            }
+        }
+        a->dirty = true;
+    }
+    if (a->dirty) applyAnimator(a);
+}
+
+void Runtime::applyAnimator(AnimatorComp* a) {
+    a->dirty = false;
+    const SceneAnimation* sa = res_.sceneAnimation(a->animationId);
+    if (!sa || !a->owner) return;
+    float t = (float)a->time;
+    for (const auto& tr : sa->tracks) {
+        Node* n = a->owner;
+        for (const auto& name : tr.path)
+            if (!(n = n->childByName(name))) break;
+        if (!n) continue;
+        const std::string& p = tr.prop;
+        if (!tr.compType.empty()) {
+            auto* tc = static_cast<TextureComp*>(n->component(CompType::Texture));
+            if (!tc || tr.compType != "TextureComponent") continue;
+            if (p == "Texture") tc->textureId = tr.at(t).res;
+            else if (p == "Width") tc->w = tr.eval(t);
+            else if (p == "Height") tc->h = tr.eval(t);
+            else if (p == "TextureOffsetX") tc->uvOffX = tr.eval(t);
+            else if (p == "TextureOffsetY") tc->uvOffY = tr.eval(t);
+            continue;
+        }
+        if (p == "Visible") n->visible = tr.at(t).b;
+        else if (p == "Alpha") n->color.a = tr.eval(t);
+        else if (p == "LocalPositionX") n->local.tx = tr.eval(t);
+        else if (p == "LocalPositionY") n->local.ty = tr.eval(t);
+        else if (p == "LocalRotation" || p == "LocalScaleX" || p == "LocalScaleY") {
+            float r, sx, sy;
+            n->getTRS(r, sx, sy);
+            float v = tr.eval(t);
+            if (p == "LocalRotation") r = v;
+            else if (p == "LocalScaleX") sx = v;
+            else sy = v;
+            n->setTRS(r, sx, sy);
+        }
+    }
 }
 
 void Runtime::update(double dt) {
@@ -529,22 +587,33 @@ void Runtime::render() {
             std::fclose(f);
         }
     }
-    // One camera draws the world (the NES menu has a single camera).
-    Node* camNode = nullptr;
-    CameraComp* cam = nullptr;
+    // Every enabled camera draws: offscreen ones (render targets) first,
+    // then the screen's, by order.
+    std::vector<std::pair<Node*, CameraComp*>> cams;
     std::function<void(Node*)> find = [&](Node* n) {
-        if (!n->enabled || cam) return;
+        if (!n->enabled) return;
         for (auto& c : n->components)
-            if (c->type == CompType::Camera && c->enabled) {
-                camNode = n;
-                cam = static_cast<CameraComp*>(c.get());
-                return;
-            }
+            if (c->type == CompType::Camera && c->enabled) cams.push_back({n, static_cast<CameraComp*>(c.get())});
         for (auto& ch : n->children) find(ch.get());
     };
     find(root_.get());
-    if (!cam) return;  // camera disabled during boot: screen stays black
-    sceneRenderer_.render(root_.get(), camNode, cam->categoryMask);
+    std::stable_sort(cams.begin(), cams.end(), [](auto& x, auto& y) {
+        bool ox = !x.second->renderTarget.empty(), oy = !y.second->renderTarget.empty();
+        return ox != oy ? ox : x.second->order < y.second->order;
+    });
+    for (auto& [node, cam] : cams) {
+        uint32_t w = kCanvasW, h = kCanvasH;
+        if (!cam->renderTarget.empty()) {
+            TextureId t = res_.texture(cam->renderTarget, true);
+            if (!t || !res_.renderTargetSize(cam->renderTarget, w, h)) continue;
+            gfx_.setTarget(t);
+        } else {
+            gfx_.setTarget(0);
+        }
+        if (cam->clearScreen) gfx_.clear(cam->clearColor);
+        sceneRenderer_.render(root_.get(), node, cam->categoryMask, w, h);
+    }
+    gfx_.setTarget(0);
 }
 
 // ---------------------------------------------------------------- resources

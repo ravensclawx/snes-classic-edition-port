@@ -1,8 +1,8 @@
-// clover-nes: the NES Classic Edition's menu on SDL2.
+// clover-snes: the SNES Classic Edition's menu on SDL2.
 //
 // Runs Nintendo's original clover-ui scripts and assets from an extracted
-// NES Classic firmware (never shipped with this program) on our own engine,
-// and plays the built-in games with a libretro NES core, cycling between the
+// SNES Classic firmware (never shipped with this program) on our own engine,
+// and plays the built-in games with a libretro SNES core, cycling between the
 // two the way the console's clover-mcp does.
 #include "clover/runtime.h"
 #include "gfx/renderer.h"
@@ -29,14 +29,14 @@ using namespace oc;
 
 static void usage() {
     std::printf(
-        "clover-nes [options]\n"
-        "  --rootfs DIR          extracted NES Classic firmware root (default: $CLOVER_NES_ROOTFS\n"
+        "clover-snes [options]\n"
+        "  --rootfs DIR          extracted SNES Classic firmware root (default: $CLOVER_SNES_ROOTFS\n"
         "                        or " CLOVER_DEFAULT_ROOTFS ")\n"
-        "  --data DIR            saves and settings (default ~/.local/share/clover-nes)\n"
+        "  --data DIR            saves and settings (default ~/.local/share/clover-snes)\n"
         "  --scripts DIR         run the menu from Lua sources in DIR (DIR/scripts/...) instead of\n"
         "                        the firmware's bytecode; required with LuaJIT 2.1 (default for those\n"
-        "                        builds: $CLOVER_NES_SCRIPTS or the decompiled folder next to --rootfs)\n"
-        "  --core FILE           libretro NES core (default " CLOVER_DEFAULT_CORE ")\n"
+        "                        builds: $CLOVER_SNES_SCRIPTS or the decompiled folder next to --rootfs)\n"
+        "  --core FILE           libretro SNES core (default " CLOVER_DEFAULT_CORE ")\n"
         "  --fullscreen          start fullscreen (F11 toggles)\n"
         "  --headless            no window and no sound\n"
         "  --frames N            quit the menu after N frames\n"
@@ -69,17 +69,17 @@ static int run(int argc, char** argv) {
 #endif
     mcp::Paths paths;
     std::string recordOut, timelineFile;
-    const char* envRoot = std::getenv("CLOVER_NES_ROOTFS");
+    const char* envRoot = std::getenv("CLOVER_SNES_ROOTFS");
     paths.rootfs = envRoot && *envRoot ? envRoot : CLOVER_DEFAULT_ROOTFS;
 #ifdef CLOVER_DEFAULT_DATA
     paths.data = CLOVER_DEFAULT_DATA;  // consoles: no $HOME
 #else
     const char* home = std::getenv("HOME");
-    paths.data = std::string(home ? home : ".") + "/.local/share/clover-nes";
+    paths.data = std::string(home ? home : ".") + "/.local/share/clover-snes";
 #endif
     std::string corePath = CLOVER_DEFAULT_CORE;
     std::string scriptRoot;
-    if (const char* e = std::getenv("CLOVER_NES_SCRIPTS"); e && *e) scriptRoot = e;
+    if (const char* e = std::getenv("CLOVER_SNES_SCRIPTS"); e && *e) scriptRoot = e;
     bool fullscreen = false;
     long maxFrames = -1;
     std::vector<Press> presses;
@@ -121,9 +121,13 @@ static int run(int argc, char** argv) {
         } else if (a == "-h" || a == "--help") return usage(), 0;
         else return usage(), 1;
     }
+    if (std::ifstream uf(paths.rootfs + "/etc/clover/ui"); uf) {
+        std::string ui;
+        if (uf >> ui && !ui.empty()) paths.ui = ui;
+    }
     if (!fs::exists(paths.bootapp() + "/init.json")) {
         std::fprintf(stderr,
-                     "No NES Classic menu at %s.\nPoint --rootfs (or CLOVER_NES_ROOTFS) at an extracted firmware root.\n",
+                     "No SNES Classic menu at %s.\nPoint --rootfs (or CLOVER_SNES_ROOTFS) at an extracted firmware root.\n",
                      paths.bootapp().c_str());
         return 1;
     }
@@ -141,7 +145,7 @@ static int run(int argc, char** argv) {
     fs::create_directories(paths.persistent(), ec);
     fs::create_directories(paths.volatileDir(), ec);
 
-    SDL_SetHint(SDL_HINT_APP_NAME, "NES Classic");
+    SDL_SetHint(SDL_HINT_APP_NAME, "SNES Classic");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0) {
         std::fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -153,7 +157,7 @@ static int run(int argc, char** argv) {
     uint32_t flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 #endif
     if (fullscreen) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-    SDL_Window* win = SDL_CreateWindow("NES Classic", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)kCanvasW,
+    SDL_Window* win = SDL_CreateWindow("SNES Classic", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, (int)kCanvasW,
                                        (int)kCanvasH, flags);
     if (!win) {
         std::fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
@@ -214,11 +218,12 @@ static int run(int argc, char** argv) {
         cfg.bootappDir = paths.bootapp();
         cfg.saveDir = paths.uiSaves();
         cfg.scriptRoot = scriptRoot;
-        cfg.scripts = {"VOLATILE_SUSPENSION_POINTS_PATH='" + paths.volatileDir() + "'",
-                       "PERSISTENT_SUSPENSION_POINTS_PATH='" + paths.persistent() + "'"};
-        cfg.scriptFiles = {paths.rootfs + "/usr/share/legal/licenses.lua", paths.menuLua()};
+        // As clover-mcp and the clover-ui wrapper pass them: titles, then
+        // the wrapper's vars, then the licences.
+        cfg.scriptFiles = {paths.menuLua(), paths.varsLua(), paths.rootfs + "/usr/share/legal/licenses.lua"};
         cfg.pathMap = {{"/var/lib/clover/profiles/0/", paths.persistent()},
                        {"/var/cache/clover/", paths.data + "/cache/"}};
+        mcp::readDefaultLanguage(paths, cfg.language, cfg.region);
         mcp::readLanguage(paths, cfg.language, cfg.region);
 
         auto rt = std::make_unique<clover::Runtime>(gfx, input, audio);

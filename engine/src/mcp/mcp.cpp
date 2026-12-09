@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <cstdint>
+#include <iterator>
 #include <map>
 #include <sstream>
 
@@ -57,26 +59,50 @@ std::vector<Title> scanGames(const Paths& p) {
         t.code = d.count("X-CLOVER Game.Code") ? d["X-CLOVER Game.Code"] : code;
         t.name = d["Desktop Entry.Name"];
         t.dir = e.path().string();
-        t.rom = (e.path() / (code + ".nes")).string();
+        t.rom = (e.path() / (code + ".sfrom")).string();
         t.players = toInt(d["X-CLOVER Game.Players"], 1);
         t.simultaneous = toInt(d["X-CLOVER Game.Simultaneous"], 0);
         t.saveCount = toInt(d["X-CLOVER Game.SaveCount"], 0);
         t.testId = toInt(d["X-CLOVER Game.TestID"], 0);
+        t.testStatus = d["X-CLOVER Game.Status"];
+        t.myplayDemoTime = toInt(d["X-CLOVER Game.MyPlayDemoTime"], 0);
         t.releaseDate = d.count("X-CLOVER Game.ReleaseDate") ? d["X-CLOVER Game.ReleaseDate"] : "1970/01/01";
         t.sortTitle = d["X-CLOVER Game.SortRawTitle"];
         t.sortPublisher = d.count("X-CLOVER Game.SortRawPublisher") ? d["X-CLOVER Game.SortRawPublisher"] : "Nintendo";
         t.copyright = d["X-CLOVER Game.Copyright"];
         std::string exec = d["Desktop Entry.Exec"];
-        if (size_t o = exec.find("--guest-overscan-dimensions "); o != std::string::npos) {
-            std::istringstream ss(exec.substr(o + 28));
-            std::string v;
-            for (int i = 0; i < 4 && std::getline(ss, v, i < 3 ? ',' : ' '); ++i) t.overscan[i] = toInt(v);
-        }
+        if (size_t o = exec.find("--volume "); o != std::string::npos) t.volume = toInt(exec.substr(o + 9), 100);
         if (std::error_code e; !fs::exists(t.rom, e) || code.find("PRODUCTION") != std::string::npos) continue;
         out.push_back(std::move(t));
     }
     std::sort(out.begin(), out.end(), [](const Title& a, const Title& b) { return a.code < b.code; });
     return out;
+}
+
+// .sfrom: a 0x30-byte header (u32 LE fields; [2] ROM offset, [3] end of ROM /
+// start of canoe's PCM block), the cartridge ROM, then canoe's extras.
+std::string extractRom(const Paths& p, const Title& t) {
+    std::error_code ec;
+    fs::create_directories(p.romCache(), ec);
+    std::string out = p.romCache() + "/" + t.code + ".sfc";
+    if (fs::exists(out, ec) && fs::file_size(out, ec) > 0 &&
+        fs::last_write_time(out, ec) >= fs::last_write_time(t.rom, ec))
+        return out;
+    std::ifstream in(t.rom, std::ios::binary);
+    std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto u32 = [&](size_t o) {
+        return o + 4 <= d.size() ? (uint32_t)(uint8_t)d[o] | (uint32_t)(uint8_t)d[o + 1] << 8 |
+                                       (uint32_t)(uint8_t)d[o + 2] << 16 | (uint32_t)(uint8_t)d[o + 3] << 24
+                                 : 0u;
+    };
+    uint32_t start = u32(8), end = u32(12);
+    if (d.size() < 0x30 || u32(0) != 0x100 || start < 0x30 || end <= start || end > d.size()) {
+        std::fprintf(stderr, "[mcp] %s: not an sfrom\n", t.rom.c_str());
+        return "";
+    }
+    std::ofstream o(out, std::ios::binary);
+    o.write(d.data() + start, end - start);
+    return o ? out : "";
 }
 
 // Lua single-quoted string literal.
@@ -105,19 +131,6 @@ static std::vector<std::string> listFiles(const fs::path& dir, const std::string
     return v;
 }
 
-static std::string savesLua(const fs::path& dir) {
-    std::string s = "{";
-    for (auto& f : listFiles(dir, ".state")) {
-        std::string stem = f.substr(0, f.size() - 6);
-        long playtime = 0;
-        std::ifstream t(f + "_time.txt");
-        if (t) t >> playtime;
-        s += "{filename=" + q(f) + ",thumbnail=" + q(f + ".png") + ",playtime_file=" + q(f + "_time.txt") +
-             ",playtime=" + std::to_string(playtime) + "},";
-    }
-    return s + "}";
-}
-
 bool writeMenuLua(const Paths& p, const std::vector<Title>& titles, const MenuState& st) {
     std::error_code ec;
     fs::create_directories(p.persistent(), ec);
@@ -128,23 +141,19 @@ bool writeMenuLua(const Paths& p, const std::vector<Title>& titles, const MenuSt
         fs::path dir = t.dir;
         o << "  [" << q(t.code) << "] = {\n";
         o << "    game_code=" << q(t.code) << ", title=" << q("MSG_" + t.code) << ", players=" << t.players
-          << ", simultaneous=" << t.simultaneous << ", release_date=" << q(t.releaseDate)
-          << ", save_count=" << t.saveCount << ",\n";
-        o << "    raw_title=" << q(t.name) << ", debug_title=" << q(t.name + " - " + t.code)
+          << ", simultaneous=" << t.simultaneous << ", myplay_demo_time=" << t.myplayDemoTime
+          << ", test_id=" << t.testId << ", test_status=" << q(t.testStatus) << ",\n";
+        o << "    release_date=" << q(t.releaseDate) << ", save_count=" << t.saveCount << ", raw_title=" << q(t.name)
           << ", sort_raw_title=" << q(t.sortTitle) << ", sort_raw_publisher=" << q(t.sortPublisher) << ",\n";
         o << "    copyright=" << q(t.copyright) << ",\n";
         o << "    thumbnail=" << q((dir / (t.code + ".png")).string()) << ",\n";
-        o << "    sram_file=" << q(p.persistent() + t.code + "/save.sram") << ",\n";
         o << "    pixel_images={";
         for (auto& f : listFiles(dir / "pixelart", ".png")) o << q(f) << ",";
         o << "},\n    autoplay={";
         for (auto& f : listFiles(dir / "autoplay", ".inputs")) o << q(f) << ",";
         o << "},\n    superplay={";
         for (auto& f : listFiles(dir / "superplay", ".inputs")) o << q(f) << ",";
-        o << "},\n";
-        o << "    persistent_saves=" << savesLua(p.persistent() + t.code) << ",\n";
-        o << "    volatile_saves=" << savesLua(p.volatileDir() + t.code) << ",\n";
-        o << "  },\n";
+        o << "},\n  },\n";
     }
     o << "}\n";
     long shutdown = 0;
@@ -153,13 +162,25 @@ bool writeMenuLua(const Paths& p, const std::vector<Title>& titles, const MenuSt
     o << "LANGUAGE_FILE = " << q(p.languageFile()) << "\n";
     o << "FOCUS_TITLE = " << q(st.focusTitle) << "\n";
     o << "TITLE_RETURN_CODE=" << st.returnCode << "\n";
-    o << "TITLE_FONT_FILE=" << q(p.gamesFolder() + "/title.fnt") << "\n";
-    o << "COPYRIGHT_FONT_FILE=" << q(p.gamesFolder() + "/copyright.fnt") << "\n";
     o << "LAST_SHUTDOWN_REASON=" << q(st.lastShutdownReason) << "\n";
     o << "AUTO_SHUTDOWN_TIMER=" << shutdown << "\n";
     o << "PREVIOUS_COMMAND=" << q(st.previousCommand) << "\n";
-    std::ofstream f(p.menuLua());
-    f << o.str();
+    o << "WAIT_TRANSITION_FD=-1\nSTART_TRANSITION_FD=-1\nFINISH_TRANSITION_FD=-1\n";
+    {
+        std::ofstream f(p.menuLua());
+        f << o.str();
+        if (!f) return false;
+    }
+    // What the console's clover-ui wrapper script writes (menu.vars.lua).
+    std::ostringstream v;
+    v << "VERSION_PATH = { " << q(p.rootfs + "/etc/issue") << ", ";
+    for (auto& f : listFiles(p.rootfs + "/etc/clover/version", "")) v << q(f) << ", ";
+    v << "}\n";
+    v << "VOLATILE_SUSPENSION_POINTS_PATH=" << q(p.volatileDir()) << "\n";
+    v << "PERSISTENT_SUSPENSION_POINTS_PATH=" << q(p.persistent()) << "\n";
+    if (fs::is_directory(p.backgrounds(), ec)) v << "DECORATIVE_FRAMES_PATH=" << q(p.backgrounds()) << "\n";
+    std::ofstream f(p.varsLua());
+    f << v.str();
     return (bool)f;
 }
 
@@ -167,42 +188,51 @@ Command readCommand(const Paths& p) {
     Command c;
     std::ifstream f(p.commandFile());
     if (!f) return c;
-    std::vector<std::string> lines;
-    for (std::string l; std::getline(f, l);) lines.push_back(trim(l));
+    std::map<std::string, std::string> kv;
+    for (std::string l; std::getline(f, l);) {
+        size_t eq = l.find('=');
+        if (eq != std::string::npos) kv[trim(l.substr(0, eq))] = trim(l.substr(eq + 1));
+    }
     f.close();
     std::error_code ec;
     fs::remove(p.commandFile(), ec);
-    auto at = [&](size_t i) { return i < lines.size() ? lines[i] : std::string(); };
-    c.type = at(0);
-    // start-game / resume-game / super-play: code, display mode, dimming, paths...
-    if (c.type == "start-game" || c.type == "resume-game" || c.type == "super-play") {
-        c.code = at(1);
-        c.displayMode = at(2).empty() ? "keep-aspect-ratio" : at(2);
-        c.dimming = at(3) == "dimming-on";
-        if (c.type == "start-game") {
-            c.stateOut = at(4);
-            c.sram = at(5);
-        } else if (c.type == "resume-game") {
-            c.stateIn = at(4);
-            c.stateOut = at(5);
-            c.sram = at(6);
-        } else {
-            c.stateIn = at(4);
-            c.inputs = at(5);
-        }
-    }
+    auto at = [&](const char* k) { return kv.count(k) ? kv[k] : std::string(); };
+    c.type = at("command");
+    c.code = at("title_id");
+    if (!at("display_mode").empty()) c.displayMode = at("display_mode");
+    c.stateIn = at("load_suspendpoint_filename");
+    c.stateOut = at("save_suspendpoint_filename");
+    c.rollbackMode = at("rollback_mode");
+    c.rollbackIn = at("load_rollbackdata_path");
+    c.rollbackOut = at("save_rollbackdata_path");
+    c.timeIn = at("load_time_filename");
+    c.timeOut = at("save_time_filename");
+    c.screenshot = at("screenshot_filename");
+    c.decorative = at("decorative_filename");
+    c.inputs = at("keyinput_filename");
+    c.sram = at("sram_filename");
+    c.rawOptions = at("raw_options");
     return c;
 }
 
-void readLanguage(const Paths& p, std::string& language, int& region) {
-    std::ifstream f(p.languageFile());
-    std::string s;
-    if (!f || !(f >> s)) return;
+static void parseLocale(const std::string& s, std::string& language, int& region) {
     size_t us = s.find('_');
     if (us == std::string::npos) return;
     language = s.substr(0, us);
     std::string r = s.substr(us + 1);
     region = r == "EUR" ? 2 : r == "JPN" ? 4 : 1;
+}
+
+void readLanguage(const Paths& p, std::string& language, int& region) {
+    std::ifstream f(p.languageFile());
+    std::string s;
+    if (f >> s) parseLocale(s, language, region);
+}
+
+void readDefaultLanguage(const Paths& p, std::string& language, int& region) {
+    std::ifstream f(p.rootfs + "/etc/clover/LANGUAGE");
+    std::string s;
+    if (f >> s) parseLocale(s, language, region);
 }
 
 }  // namespace oc::mcp

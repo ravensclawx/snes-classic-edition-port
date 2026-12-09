@@ -22,9 +22,31 @@ Affine Affine::compose(float x, float y, float rot, float sx, float sy) {
     return {cs * sx, -sn * sy, x, sn * sx, cs * sy, y};
 }
 
+void Node::getTRS(float& rot, float& sx, float& sy) const {
+    if (trsSet) {
+        Affine m = Affine::compose(0, 0, trsRot, trsSx, trsSy);
+        if (std::fabs(m.a - local.a) < 1e-4f && std::fabs(m.b - local.b) < 1e-4f &&
+            std::fabs(m.c - local.c) < 1e-4f && std::fabs(m.d - local.d) < 1e-4f) {
+            rot = trsRot, sx = trsSx, sy = trsSy;
+            return;
+        }
+    }
+    // A plain matrix: read a negative determinant as a flipped x.
+    float det = local.a * local.d - local.b * local.c;
+    sy = local.scaleY();
+    sx = det < 0 ? -local.scaleX() : local.scaleX();
+    rot = det < 0 ? std::atan2(-local.c, -local.a) : local.rotation();
+}
+
+void Node::setTRS(float rot, float sx, float sy) {
+    local = Affine::compose(local.tx, local.ty, rot, sx, sy);
+    trsRot = rot, trsSx = sx, trsSy = sy, trsSet = true;
+}
+
 static const char* kCompNames[] = {"SpriteComponent", "AnimatedSpriteComponent", "TextureComponent",
                                    "LabelComponent",  "SoundComponent",          "ClickableComponent",
-                                   "CameraComponent", "ScriptComponent",         "Component"};
+                                   "CameraComponent", "ScriptComponent",         "AnimatorComponent",
+                                   "Component"};
 
 const char* compTypeName(CompType t) { return kCompNames[(int)t]; }
 
@@ -194,6 +216,16 @@ std::unique_ptr<Component> makeComponent(const json& j) {
         s->targetView = val<std::string>(j, "targetView", "");
         s->categoryMask = (uint32_t)val<double>(j, "categoryMask", 4294967295.0);
         s->targetScreen = val(j, "targetScreen", 0);
+        s->renderTarget = val<std::string>(j, "renderTarget", "");
+        c = std::move(s);
+        break;
+    }
+    case CompType::Animator: {
+        auto s = std::make_unique<AnimatorComp>();
+        s->animationId = val<std::string>(j, "animation", "");
+        s->looped = val(j, "looped", true);
+        s->speed = val(j, "speed", 1.0f);
+        s->time = val(j, "time", 0.0);
         c = std::move(s);
         break;
     }

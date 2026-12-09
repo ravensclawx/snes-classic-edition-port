@@ -172,6 +172,23 @@ int o_setZIndex(lua_State* L) {
     else if (colorOf(c)) static_cast<VisualComp*>(c)->zIndex = z;
     return 0;
 }
+// z accumulates down the tree: set the node's own so its total is z.
+int n_setWorldZIndex(lua_State* L) {
+    Node* n = checkNode(L, 1);
+    int z = (int)luaL_checknumber(L, 2);
+    for (Node* p = n->parent; p; p = p->parent) z -= p->zIndex;
+    n->zIndex = z;
+    return 0;
+}
+int n_getWorldZIndex(lua_State* L) {
+    int z = 0;
+    for (Node* p = checkNode(L, 1); p; p = p->parent) z += p->zIndex;
+    lua_pushinteger(L, z);
+    return 1;
+}
+// A node is drawn by the cameras whose categoryMask has its category's bit.
+int n_setCategory(lua_State* L) { checkNode(L, 1)->category = (uint32_t)luaL_checknumber(L, 2); return 0; }
+int n_getCategory(lua_State* L) { lua_pushinteger(L, checkNode(L, 1)->category); return 1; }
 int o_getZIndex(lua_State* L) {
     Object* o = checkObj(L, 1);
     int z = 0;
@@ -331,23 +348,48 @@ int n_setLocalPositionX(lua_State* L) { loc(L).tx = num(L, 2); return 0; }
 int n_setLocalPositionY(lua_State* L) { loc(L).ty = num(L, 2); return 0; }
 int n_translate(lua_State* L) { auto& m = loc(L); m.tx += num(L, 2); m.ty += optnum(L, 3, 0); return 0; }
 
-void setTRS(Affine& m, float sx, float sy, float rot) {
-    float x = m.tx, y = m.ty;
-    m = Affine::compose(x, y, rot, sx, sy);
+int n_getLocalScale(lua_State* L) {
+    float r, sx, sy;
+    checkNode(L, 1)->getTRS(r, sx, sy);
+    return push2(L, sx, sy);
 }
-int n_getLocalScale(lua_State* L) { auto& m = loc(L); return push2(L, m.scaleX(), m.scaleY()); }
 int n_setLocalScale(lua_State* L) {
-    auto& m = loc(L);
-    float sx = num(L, 2);
-    setTRS(m, sx, optnum(L, 3, sx), m.rotation());
+    Node* n = checkNode(L, 1);
+    float r, sx, sy;
+    n->getTRS(r, sx, sy);
+    float x = num(L, 2);
+    n->setTRS(r, x, optnum(L, 3, x));
     return 0;
 }
-int n_getLocalScaleX(lua_State* L) { lua_pushnumber(L, loc(L).scaleX()); return 1; }
-int n_getLocalScaleY(lua_State* L) { lua_pushnumber(L, loc(L).scaleY()); return 1; }
-int n_setLocalScaleX(lua_State* L) { auto& m = loc(L); setTRS(m, num(L, 2), m.scaleY(), m.rotation()); return 0; }
-int n_setLocalScaleY(lua_State* L) { auto& m = loc(L); setTRS(m, m.scaleX(), num(L, 2), m.rotation()); return 0; }
-int n_getLocalRotation(lua_State* L) { lua_pushnumber(L, loc(L).rotation()); return 1; }
-int n_setLocalRotation(lua_State* L) { auto& m = loc(L); setTRS(m, m.scaleX(), m.scaleY(), num(L, 2)); return 0; }
+int n_getLocalScaleX(lua_State* L) { return n_getLocalScale(L), lua_pop(L, 1), 1; }
+int n_getLocalScaleY(lua_State* L) { return n_getLocalScale(L), lua_remove(L, -2), 1; }
+int n_setLocalScaleX(lua_State* L) {
+    Node* n = checkNode(L, 1);
+    float r, sx, sy;
+    n->getTRS(r, sx, sy);
+    n->setTRS(r, num(L, 2), sy);
+    return 0;
+}
+int n_setLocalScaleY(lua_State* L) {
+    Node* n = checkNode(L, 1);
+    float r, sx, sy;
+    n->getTRS(r, sx, sy);
+    n->setTRS(r, sx, num(L, 2));
+    return 0;
+}
+int n_getLocalRotation(lua_State* L) {
+    float r, sx, sy;
+    checkNode(L, 1)->getTRS(r, sx, sy);
+    lua_pushnumber(L, r);
+    return 1;
+}
+int n_setLocalRotation(lua_State* L) {
+    Node* n = checkNode(L, 1);
+    float r, sx, sy;
+    n->getTRS(r, sx, sy);
+    n->setTRS(num(L, 2), sx, sy);
+    return 0;
+}
 
 Affine parentWorld(Node* n) { return n->parent ? n->parent->world() : Affine{}; }
 int n_getWorldPosition(lua_State* L) { Affine w = checkNode(L, 1)->world(); return push2(L, w.tx, w.ty); }
@@ -900,6 +942,8 @@ const luaL_Reg kWorldNode[] = {
     {"getAllComponents", n_getComponents}, {"attachComponent", n_attachComponent},
     {"detachComponent", n_detachComponent},
     {"getLocalPosition", n_getLocalPosition}, {"setLocalPosition", n_setLocalPosition},
+    {"setWorldZIndex", n_setWorldZIndex}, {"getWorldZIndex", n_getWorldZIndex},
+    {"setCategory", n_setCategory}, {"getCategory", n_getCategory},
     {"getLocalPositionX", n_getLocalPositionX}, {"getLocalPositionY", n_getLocalPositionY},
     {"setLocalPositionX", n_setLocalPositionX}, {"setLocalPositionY", n_setLocalPositionY},
     {"translate", n_translate},
@@ -955,13 +999,15 @@ const luaL_Reg kLabel[] = {
     {"setMonospaced", l_setMonospaced}, {"isMonospaced", l_isMonospaced}, {"refreshText", l_noop},
     {"refreshTextAll", l_noop},
     {nullptr, nullptr}};
+// The console closes ALSA before a game starts; our audio device stays open.
+int snd_closeNativeDevice(lua_State*) { return 0; }
 const luaL_Reg kSound[] = {
     {"create", c_create<CompType::Sound>}, {"play", snd_play}, {"stop", snd_stop},
     {"isPlaying", snd_isPlaying}, {"setVolume", snd_setVolume}, {"getVolume", snd_getVolume},
     {"setPan", snd_setPan}, {"setPitch", snd_setPitch}, {"setAutoPlay", a_setAutoPlay},
     {"setSoundResource", snd_setSoundResource}, {"getSoundResource", snd_getSoundResource},
     {"getSamplePosition", snd_getSamplePosition}, {"setLoop", snd_setLoop}, {"isLooped", snd_isLooped},
-    {"getPitch", snd_getPitch}, {"getPan", snd_getPan},
+    {"getPitch", snd_getPitch}, {"getPan", snd_getPan}, {"closeNativeDevice", snd_closeNativeDevice},
     {nullptr, nullptr}};
 int k_setLayer(lua_State* L) { checkComp<ClickableComp>(L, 1)->layer = (int)luaL_checknumber(L, 2); return 0; }
 int k_getLayer(lua_State* L) { lua_pushinteger(L, checkComp<ClickableComp>(L, 1)->layer); return 1; }
@@ -972,7 +1018,77 @@ const luaL_Reg kClickable[] = {
     {"getBoxShapeSize", k_getBoxShapeSize}, {"getCenter", k_getCenter},
     {"raycastNearest", k_raycastNearest}, {"setAutoRaycastMask", k_setAutoRaycastMask},
     {nullptr, nullptr}};
+int cam_setClearColor(lua_State* L) {
+    auto* c = checkComp<CameraComp>(L, 1);
+    c->clearColor = {(float)num(L, 2), (float)num(L, 3), (float)num(L, 4), (float)optnum(L, 5, 1)};
+    return 0;
+}
+int cam_getClearColor(lua_State* L) {
+    auto* c = checkComp<CameraComp>(L, 1);
+    for (float v : {c->clearColor.r, c->clearColor.g, c->clearColor.b, c->clearColor.a}) lua_pushnumber(L, v);
+    return 4;
+}
+int cam_setClearScreen(lua_State* L) { checkComp<CameraComp>(L, 1)->clearScreen = lua_toboolean(L, 2); return 0; }
+int cam_setCategoryMask(lua_State* L) { checkComp<CameraComp>(L, 1)->categoryMask = (uint32_t)num(L, 2); return 0; }
+int cam_getCategoryMask(lua_State* L) { lua_pushnumber(L, checkComp<CameraComp>(L, 1)->categoryMask); return 1; }
+
+// animator (AnimatorComponent: plays a SceneAnimation)
+AnimatorComp* animator(lua_State* L) {
+    Component* c = checkComponent(L, 1);
+    if (c->type != CompType::Animator) luaL_error(L, "not an AnimatorComponent");
+    return static_cast<AnimatorComp*>(c);
+}
+int an_setSceneAnimation(lua_State* L) {
+    auto* a = animator(L);
+    ResObj* r = RT(L).toResource(2);
+    a->animationId = r ? r->id : "";
+    a->time = 0;
+    a->dirty = true;
+    return 0;
+}
+int an_getSceneAnimation(lua_State* L) {
+    auto* a = animator(L);
+    if (a->animationId.empty()) lua_pushnil(L);
+    else RT(L).pushResource(a->animationId, true);
+    return 1;
+}
+int an_play(lua_State* L) { animator(L)->playing = true; return 0; }
+int an_stop(lua_State* L) { animator(L)->playing = false; return 0; }
+int an_isStopped(lua_State* L) { lua_pushboolean(L, !animator(L)->playing); return 1; }
+int an_isRunning(lua_State* L) { lua_pushboolean(L, animator(L)->playing); return 1; }
+int an_setLoop(lua_State* L) { animator(L)->looped = lua_toboolean(L, 2); return 0; }
+int an_isLooped(lua_State* L) { lua_pushboolean(L, animator(L)->looped); return 1; }
+int an_setSpeed(lua_State* L) { animator(L)->speed = (float)num(L, 2); return 0; }
+int an_getSpeed(lua_State* L) { lua_pushnumber(L, animator(L)->speed); return 1; }
+int an_getCurrentTime(lua_State* L) { lua_pushnumber(L, animator(L)->time); return 1; }
+int an_setCurrentTime(lua_State* L) {
+    auto* a = animator(L);
+    a->time = num(L, 2);
+    RT(L).applyAnimator(a);
+    return 0;
+}
+int an_advanceCurrentTime(lua_State* L) {
+    auto* a = animator(L);
+    RT(L).advanceAnimator(a, num(L, 2), true);
+    return 0;
+}
+int an_getDuration(lua_State* L) {
+    const SceneAnimation* sa = RT(L).resources().sceneAnimation(animator(L)->animationId);
+    lua_pushnumber(L, sa ? sa->duration : 0);
+    return 1;
+}
+const luaL_Reg kAnimator[] = {
+    {"create", c_create<CompType::Animator>}, {"setSceneAnimation", an_setSceneAnimation},
+    {"getSceneAnimation", an_getSceneAnimation}, {"play", an_play}, {"stop", an_stop}, {"pause", an_stop},
+    {"isStopped", an_isStopped}, {"isRunning", an_isRunning}, {"isPlaying", an_isRunning},
+    {"setLoop", an_setLoop}, {"isLooped", an_isLooped}, {"setSpeed", an_setSpeed}, {"getSpeed", an_getSpeed},
+    {"getCurrentTime", an_getCurrentTime}, {"setCurrentTime", an_setCurrentTime},
+    {"advanceCurrentTime", an_advanceCurrentTime}, {"getDuration", an_getDuration}, {nullptr, nullptr}};
+
 const luaL_Reg kCamera[] = {
+    {"setClearColor", cam_setClearColor}, {"getClearColor", cam_getClearColor},
+    {"setClearScreen", cam_setClearScreen}, {"setCategoryMask", cam_setCategoryMask},
+    {"getCategoryMask", cam_getCategoryMask},
     {"getTargetSize", cam_getTargetSize}, {"worldToScreenPosition", cam_worldToScreen},
     {"screenToWorldPosition", cam_screenToWorld}, {"getTargetView", cam_getTargetView},
     {"getFrontCameraRenderingAtViewPoint", cam_front}, {"getTargetScreen", cam_getTargetScreen},
@@ -1016,7 +1132,8 @@ void registerWorldApi(lua_State* L) {
     static const char* kTypeConsts[] = {"COMPONENT_TYPE_SPRITE", "COMPONENT_TYPE_ANIMATED_SPRITE",
                                         "COMPONENT_TYPE_TEXTURE", "COMPONENT_TYPE_LABEL",
                                         "COMPONENT_TYPE_SOUND", "COMPONENT_TYPE_CLICKABLE",
-                                        "COMPONENT_TYPE_CAMERA", "COMPONENT_TYPE_SCRIPT"};
+                                        "COMPONENT_TYPE_CAMERA", "COMPONENT_TYPE_SCRIPT",
+                                        "COMPONENT_TYPE_ANIMATOR"};
     for (int i = 0; i < (int)CompType::Unknown; ++i) setConstant(L, kTypeConsts[i], i + 1);
     setConstant(L, "COMPONENT_TYPE_INVALID", 0);
     defineClass(L, "Object", nullptr, kObject);
@@ -1031,6 +1148,7 @@ void registerWorldApi(lua_State* L) {
     defineClass(L, "ClickableComponent", "Component", kClickable);
     defineClass(L, "CameraComponent", "Component", kCamera);
     defineClass(L, "ScriptComponent", "Component", kScript);
+    defineClass(L, "AnimatorComponent", "Component", kAnimator);
 }
 
 }  // namespace oc::clover

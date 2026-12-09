@@ -42,7 +42,7 @@ struct Affine {
 };
 
 enum class CompType : uint8_t {
-    Sprite, AnimatedSprite, Texture, Label, Sound, Clickable, Camera, Script, Unknown
+    Sprite, AnimatedSprite, Texture, Label, Sound, Clickable, Camera, Script, Animator, Unknown
 };
 const char* compTypeName(CompType t);
 CompType compTypeFromName(const std::string& s);
@@ -143,11 +143,22 @@ struct ClickableComp : Component {
     int listenerRef = -2;
 };
 
+// Plays a SceneAnimation (layout/*.sceneanimation) on the nodes under its own.
+struct AnimatorComp : Component {
+    std::string animationId;
+    bool looped = true;
+    bool playing = true;
+    float speed = 1;
+    double time = 0;  // seconds
+    bool dirty = true;  // pose not applied for the current time yet
+};
+
 struct CameraComp : Component {
     Color clearColor{0, 0, 0, 1};
     bool clearScreen = true;
     int order = 0;
     std::string targetView;
+    std::string renderTarget;  // RenderTargetResource id ("" = the screen)
     uint32_t categoryMask = 0xffffffffu;
     int targetScreen = 0;
 };
@@ -163,11 +174,17 @@ struct Node : Object {
     bool clips = false;     // cut what's under it to clipRect
     float clipRect[4] = {}; // left, top, right, bottom in its own space (y-up)
     Node* parent = nullptr;
+    float trsRot = 0, trsSx = 1, trsSy = 1;
+    bool trsSet = false;
     std::vector<std::unique_ptr<Node>> children;
     std::vector<std::unique_ptr<Component>> components;
     bool isNode() const override { return true; }
 
     Affine world() const { return parent ? parent->world() * local : local; }
+    // Rotation and scale of `local`. Kept as last set, so a negative scale
+    // (a flip) survives: the matrix alone can't tell -1,1 from a half turn.
+    void getTRS(float& rot, float& sx, float& sy) const;
+    void setTRS(float rot, float sx, float sy);
     bool activeInHierarchy() const { return enabled && (!parent || parent->activeInHierarchy()); }
     Node* childByName(const std::string& n) const;
     Component* component(CompType t, size_t nth = 0) const;

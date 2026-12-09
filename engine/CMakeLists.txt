@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(clover_nes LANGUAGES C CXX)
+project(clover_snes LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,14 +49,14 @@ else()
   add_custom_target(luajit DEPENDS ${LUAJIT_LIB})
 endif()
 
-set(CLOVER_DEFAULT_ROOTFS "${CMAKE_SOURCE_DIR}/../reference/rootfs" CACHE PATH "Extracted NES Classic firmware root")
+set(CLOVER_DEFAULT_ROOTFS "${CMAKE_SOURCE_DIR}/../reference/rootfs" CACHE PATH "Extracted SNES Classic firmware root")
 if(NINTENDO_SWITCH)
   # A plain variable: as a PATH cache entry "sdmc:/" would become "/w/sdmc:/".
-  set(CLOVER_DEFAULT_ROOTFS "sdmc:/switch/clover-nes/rootfs")
+  set(CLOVER_DEFAULT_ROOTFS "sdmc:/switch/clover-snes/rootfs")
 endif()
-set(CLOVER_DEFAULT_CORE "/usr/lib/libretro/mesen_libretro.so" CACHE FILEPATH "libretro NES core")
+set(CLOVER_DEFAULT_CORE "/usr/lib/libretro/snes9x_libretro.so" CACHE FILEPATH "libretro SNES core")
 
-add_executable(clover-nes
+add_executable(clover-snes
   src/main.cpp
   src/gfx/renderer.cpp
   src/gfx/stb_impl.cpp
@@ -73,19 +73,19 @@ add_executable(clover-nes
   src/clover/runtime.cpp
   src/clover/font.cpp
   src/clover/text.cpp
-  src/emu/nes_core.cpp
+  src/emu/retro_core.cpp
   src/mcp/mcp.cpp
   src/mcp/game.cpp)
-add_dependencies(clover-nes luajit)
-target_include_directories(clover-nes PRIVATE src ${stb_SOURCE_DIR} ${LUAJIT_INC} third_party/libretro)
-target_compile_definitions(clover-nes PRIVATE
+add_dependencies(clover-snes luajit)
+target_include_directories(clover-snes PRIVATE src ${stb_SOURCE_DIR} ${LUAJIT_INC} third_party/libretro)
+target_compile_definitions(clover-snes PRIVATE
   CLOVER_DEFAULT_ROOTFS="${CLOVER_DEFAULT_ROOTFS}"
   CLOVER_DEFAULT_CORE="${CLOVER_DEFAULT_CORE}")
-target_compile_options(clover-nes PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
+target_compile_options(clover-snes PRIVATE -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter)
 if(NINTENDO_SWITCH)
   # Everything lives on the SD card; Nintendo's files are never in the .nro.
-  target_compile_definitions(clover-nes PRIVATE CLOVER_STATIC_CORE
-    CLOVER_DEFAULT_DATA="sdmc:/switch/clover-nes/data")
+  target_compile_definitions(clover-snes PRIVATE CLOVER_STATIC_CORE
+    CLOVER_DEFAULT_DATA="sdmc:/switch/clover-snes/data")
   # FCEUmm's libnx build expects RetroArch to supply libretro-common.
   set(LRC ${CMAKE_SOURCE_DIR}/third_party/fceumm/src/drivers/libretro/libretro-common)
   add_library(retrocommon STATIC
@@ -95,13 +95,13 @@ if(NINTENDO_SWITCH)
     ${LRC}/file/file_path_io.c ${LRC}/time/rtime.c)
   target_include_directories(retrocommon PRIVATE ${LRC}/include)
   target_compile_definitions(retrocommon PRIVATE HAVE_LIBNX SWITCH=1 __LIBRETRO__)
-  target_link_libraries(clover-nes PRIVATE
+  target_link_libraries(clover-snes PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/fceumm/fceumm_libretro_libnx.a retrocommon
     PkgConfig::SDL2 ${LUAJIT_LIB} nlohmann_json::nlohmann_json m)
-  nx_generate_nacp(clover-nes.nacp NAME "NES Classic Edition Port" AUTHOR "ravensclawx" VERSION "1.0.0")
-  nx_create_nro(clover-nes NACP clover-nes.nacp)
+  nx_generate_nacp(clover-snes.nacp NAME "NES Classic Edition Port" AUTHOR "ravensclawx" VERSION "1.0.0")
+  nx_create_nro(clover-snes NACP clover-snes.nacp)
 else()
-  target_link_libraries(clover-nes PRIVATE PkgConfig::SDL2 ${LUAJIT_LIB} nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS} m)
+  target_link_libraries(clover-snes PRIVATE PkgConfig::SDL2 ${LUAJIT_LIB} nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS} m)
   # LuaJIT on x86-64 needs the executable to export symbols for C modules.
-  target_link_options(clover-nes PRIVATE -Wl,-E)
+  target_link_options(clover-snes PRIVATE -Wl,-E)
 endif()

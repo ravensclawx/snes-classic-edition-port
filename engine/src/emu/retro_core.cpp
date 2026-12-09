@@ -1,4 +1,4 @@
-#include "emu/nes_core.h"
+#include "emu/retro_core.h"
 
 #include <libretro.h>
 
@@ -14,7 +14,7 @@
 
 namespace oc {
 
-struct NesCore::Api {
+struct RetroCore::Api {
     void (*init)();
     void (*deinit)();
     void (*set_environment)(retro_environment_t);
@@ -35,7 +35,7 @@ struct NesCore::Api {
     size_t (*get_memory_size)(unsigned);
 };
 
-static NesCore* g_core = nullptr;
+static RetroCore* g_core = nullptr;
 
 static bool envCb(unsigned cmd, void* data) { return g_core && g_core->environment(cmd, data); }
 static void videoCb(const void* d, unsigned w, unsigned h, size_t pitch) {
@@ -70,7 +70,7 @@ static bool slurp(const std::string& path, std::vector<uint8_t>& out) {
     return true;
 }
 
-bool NesCore::load(const std::string& corePath, const std::string& romPath, const std::string& systemDir) {
+bool RetroCore::load(const std::string& corePath, const std::string& romPath, const std::string& systemDir) {
     unload();
     systemDir_ = systemDir;
     api_ = new Api{};
@@ -159,7 +159,7 @@ bool NesCore::load(const std::string& corePath, const std::string& romPath, cons
     return true;
 }
 
-void NesCore::unload() {
+void RetroCore::unload() {
     if (api_ && loaded_) {
         api_->unload_game();
         api_->deinit();
@@ -174,7 +174,7 @@ void NesCore::unload() {
     if (g_core == this) g_core = nullptr;
 }
 
-bool NesCore::environment(unsigned cmd, void* data) {
+bool RetroCore::environment(unsigned cmd, void* data) {
     switch (cmd) {
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
         *static_cast<bool*>(data) = true;
@@ -194,21 +194,13 @@ bool NesCore::environment(unsigned cmd, void* data) {
         return true;
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
         auto* v = static_cast<retro_variable*>(data);
-        // The NES Classic's look, and the full 256x240 picture (each title's
-        // overscan crop is ours to apply, from its .desktop file).
+        // The SNES Classic's picture: 224 lines, no overscan.
         static const struct {
             const char* key;
             const char* value;
-        } kVars[] = {{"mesen_palette", "Nintendo RGB PPU"},
-                     {"fceumm_palette", "nes-classic-fbx-fs"},
-                     {"fceumm_overscan_h", "disabled"},
-                     {"fceumm_overscan_v", "disabled"},
-                     {"fceumm_overscan_h_left", "0"},
-                     {"fceumm_overscan_h_right", "0"},
-                     {"fceumm_overscan_v_top", "0"},
-                     {"fceumm_overscan_v_bottom", "0"},
-                     {"fceumm_sndquality", "Low"},
-                     {"fceumm_hdpacks", "disabled"}};
+        } kVars[] = {{"snes9x_overscan", "enabled"},
+                     {"snes9x_region", "auto"},
+                     {"snes9x_block_invalid_vram_access", "enabled"}};
         for (auto& kv : kVars)
             if (v->key && std::strcmp(v->key, kv.key) == 0) {
                 v->value = kv.value;
@@ -236,7 +228,7 @@ bool NesCore::environment(unsigned cmd, void* data) {
     }
 }
 
-void NesCore::video(const void* data, unsigned w, unsigned h, size_t pitch) {
+void RetroCore::video(const void* data, unsigned w, unsigned h, size_t pitch) {
     if (!data) return;  // dupe: keep the last frame
     if (w != width_ || h != height_ || frame_.size() != (size_t)w * h * 4) {
         width_ = w;
@@ -268,24 +260,35 @@ void NesCore::video(const void* data, unsigned w, unsigned h, size_t pitch) {
     }
 }
 
-int16_t NesCore::inputState(unsigned port, unsigned device, unsigned, unsigned id) const {
+int16_t RetroCore::inputState(unsigned port, unsigned device, unsigned, unsigned id) const {
     if (port >= 2 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD) return 0;
     if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)buttons_[port];
     return (buttons_[port] >> id) & 1;
 }
 
-void NesCore::runFrame() {
+void RetroCore::runFrame() {
     if (!loaded_) return;
     audio_.clear();
     g_core = this;
     api_->run();
 }
 
-void NesCore::reset() {
+void RetroCore::reset() {
     if (loaded_) api_->reset();
 }
 
-bool NesCore::saveState(const std::string& path) const {
+bool RetroCore::serialize(std::vector<uint8_t>& out) const {
+    if (!loaded_) return false;
+    size_t n = api_->serialize_size();
+    out.resize(n);
+    return n && api_->serialize(out.data(), n);
+}
+
+bool RetroCore::unserialize(const std::vector<uint8_t>& in) {
+    return loaded_ && !in.empty() && api_->unserialize(in.data(), in.size());
+}
+
+bool RetroCore::saveState(const std::string& path) const {
     if (!loaded_) return false;
     size_t n = api_->serialize_size();
     std::vector<uint8_t> buf(n);
@@ -294,14 +297,14 @@ bool NesCore::saveState(const std::string& path) const {
     return (bool)f.write(reinterpret_cast<const char*>(buf.data()), (std::streamsize)n);
 }
 
-bool NesCore::loadState(const std::string& path) {
+bool RetroCore::loadState(const std::string& path) {
     if (!loaded_) return false;
     std::vector<uint8_t> buf;
     if (!slurp(path, buf) || buf.empty()) return false;
     return api_->unserialize(buf.data(), buf.size());
 }
 
-bool NesCore::saveSram(const std::string& path) const {
+bool RetroCore::saveSram(const std::string& path) const {
     if (!loaded_) return false;
     void* d = api_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = api_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
@@ -310,7 +313,7 @@ bool NesCore::saveSram(const std::string& path) const {
     return (bool)f.write(static_cast<const char*>(d), (std::streamsize)n);
 }
 
-bool NesCore::loadSram(const std::string& path) {
+bool RetroCore::loadSram(const std::string& path) {
     if (!loaded_) return false;
     void* d = api_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = api_->get_memory_size(RETRO_MEMORY_SAVE_RAM);

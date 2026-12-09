@@ -36,6 +36,30 @@ struct SpriteAnimation {
     float totalMs = 0;
 };
 
+// A layout animation (.sceneanimation): keyed tracks on the nodes under an
+// AnimatorComponent's node, found by name path. A key's value holds from its
+// time to the next key's: a constant, or a linear [v0, v1] or hermite
+// [v0, v1, m0, m1] (tangents per second) segment.
+struct SceneAnimation {
+    struct Key {
+        float t = 0;
+        int interp = 0;  // 0 constant, 1 linear, 2 hermite
+        float v[4] = {};
+        bool b = false;
+        std::string res;
+    };
+    struct Track {
+        std::vector<std::string> path;
+        std::string prop, compType;
+        int kind = 0;  // 0 float, 1 bool, 2 resource
+        std::vector<Key> keys;
+        float eval(float t) const;
+        const Key& at(float t) const;
+    };
+    float duration = 0;
+    std::vector<Track> tracks;
+};
+
 constexpr TextureId kSkipTexture = 0xffffffffu;
 
 class Resources {
@@ -62,6 +86,9 @@ public:
     std::string spriteForImage(const std::string& imageId);
     const SpriteAnimation* animation(const std::string& animId);
     const json* scene(const std::string& sceneId);  // parsed .scn
+    const SceneAnimation* sceneAnimation(const std::string& id);
+    // RenderTargetResource: its texture (made on first use) and size.
+    bool renderTargetSize(const std::string& id, uint32_t& w, uint32_t& h) const;
 
     Renderer& gfx() { return *gfx_; }
 
@@ -76,6 +103,7 @@ private:
     std::unordered_map<std::string, SpriteFrame> sprites_;
     std::unordered_map<std::string, SpriteAnimation> anims_;
     std::unordered_map<std::string, json> scenes_;  // keyed by host path
+    std::unordered_map<std::string, SceneAnimation> sceneAnims_;
 };
 
 }  // namespace oc::clover

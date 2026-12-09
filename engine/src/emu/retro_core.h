@@ -1,5 +1,5 @@
 #pragma once
-// Minimal libretro frontend for a software-rendered NES core (Mesen by
+// Minimal libretro frontend for a software-rendered core (snes9x by
 // default). One core instance at a time: libretro callbacks are global.
 #include <cstdint>
 #include <string>
@@ -7,9 +7,9 @@
 
 namespace oc {
 
-class NesCore {
+class RetroCore {
 public:
-    ~NesCore() { unload(); }
+    ~RetroCore() { unload(); }
 
     bool load(const std::string& corePath, const std::string& romPath, const std::string& systemDir);
     void unload();
@@ -28,6 +28,8 @@ public:
     // Audio produced by the last runFrame (interleaved stereo int16).
     std::vector<int16_t>& audio() { return audio_; }
 
+    bool serialize(std::vector<uint8_t>& out) const;
+    bool unserialize(const std::vector<uint8_t>& in);
     bool saveState(const std::string& path) const;
     bool loadState(const std::string& path);
     bool saveSram(const std::string& path) const;

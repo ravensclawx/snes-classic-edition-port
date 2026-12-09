@@ -142,6 +142,37 @@ void Renderer::destroyTexture(TextureId id) {
     SDL_DestroyTexture(t);
 }
 
+TextureId Renderer::createRenderTarget(uint32_t w, uint32_t h, bool nearest) {
+    SDL_Texture* t = SDL_CreateTexture(r_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, (int)w, (int)h);
+    if (!t) {
+        std::fprintf(stderr, "[gfx] render target %ux%u: %s\n", w, h, SDL_GetError());
+        return 0;
+    }
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(t, nearest ? SDL_ScaleModeNearest : SDL_ScaleModeLinear);
+    Texture tx;
+    tx.tex = t;
+    tx.w = w;
+    tx.h = h;
+    textures_.push_back(std::move(tx));
+    return (TextureId)textures_.size() - 1;
+}
+
+void Renderer::setTarget(TextureId id) {
+    flush();
+    SDL_Texture* t = id && id < textures_.size() && textures_[id].tex ? textures_[id].tex : canvas_;
+    SDL_SetRenderTarget(r_, t);
+    SDL_RenderSetClipRect(r_, nullptr);
+    clipped_ = false;
+}
+
+void Renderer::clear(Color c) {
+    flush();
+    SDL_SetRenderDrawBlendMode(r_, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(r_, u8(c.r), u8(c.g), u8(c.b), u8(c.a));
+    SDL_RenderClear(r_);
+}
+
 void Renderer::setClip(const float* r) {
     bool on = r != nullptr;
     SDL_Rect c{};

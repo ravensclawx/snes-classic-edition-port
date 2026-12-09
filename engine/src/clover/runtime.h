@@ -102,6 +102,10 @@ public:
     int region() const { return region_; }
 
     bool callMethod(Object* obj, const char* method, int nargs);
+    // Scene animations: move an animator's clock (looping or stopping at the
+    // end) and pose its nodes for the current time.
+    void advanceAnimator(AnimatorComp* a, double dt, bool force = false);
+    void applyAnimator(AnimatorComp* a);
     void defer(std::function<void()> fn) { deferred_.push_back(std::move(fn)); }
 
     struct SaveHandle {
