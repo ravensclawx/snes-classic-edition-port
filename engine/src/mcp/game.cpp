@@ -51,8 +51,8 @@ static uint16_t padMask(const Input& in, int p) {
 // replays a chapter from its snapshot; the menu's My Play demo replays the
 // last chapters. final.state is the machine when the player pressed Reset.
 
-constexpr int kChapter = 600;      // frames (10 s)
-constexpr size_t kMaxChapters = 30;  // 5 minutes
+constexpr int kChapter = 720;       // frames (12 s): canoe-shvc -rollback-snapshot-period 720
+constexpr size_t kMaxChapters = 6;  // canoe keeps six
 
 struct Chapter {
     std::vector<uint8_t> state;
@@ -142,12 +142,6 @@ static bool writeRollback(const fs::path& dir, const Rollback& rb, const std::ve
     return (bool)f;
 }
 
-static long rollbackFrames(const Rollback& rb) {
-    long n = 0;
-    for (auto& c : rb) n += (long)c.pads.size();
-    return n;
-}
-
 // ---------------------------------------------------------------- screen
 
 struct Screen {
@@ -208,7 +202,6 @@ struct Atlas {
         if (!j.is_object()) return;
         for (auto& fr : j.value("frames", nlohmann::json::array())) {
             std::string n = fr.value("filename", "");
-            while (!n.empty() && n.back() == ' ') n.pop_back();
             if (size_t d = n.find(".png"); d != std::string::npos) n = n.substr(0, d);
             while (!n.empty() && n.back() == ' ') n.pop_back();
             auto r = fr["frame"];
@@ -218,100 +211,17 @@ struct Atlas {
     ~Atlas() {
         if (tex) gfx.destroyTexture(tex);
     }
-    // Draws a sprite centred on (cx, cy).
-    void draw(const std::string& n, float cx, float cy, float a = 1, float sx = 1, float sy = 1) {
+    // canoe places most sprites by their centre; the seek bar's pieces and
+    // the countdown bar by their left edge (px 0). y is the middle.
+    void draw(const std::string& n, float x, float y, float a = 1, float sx = 1, float px = 0.5f) {
         auto it = rects.find(n);
-        if (!tex || it == rects.end()) return;
+        if (!tex || it == rects.end() || a <= 0) return;
         const SDL_Rect& r = it->second;
-        float w = r.w * sx, h = r.h * sy;
-        gfx.drawRect(tex, cx - w / 2, cy - h / 2, w, h, {1, 1, 1, a}, (float)r.x / tw, (float)r.y / th,
+        float w = r.w * sx, h = (float)r.h;
+        gfx.drawRect(tex, x - w * px, y - h / 2, w, h, {1, 1, 1, a}, (float)r.x / tw, (float)r.y / th,
                      (float)(r.x + r.w) / tw, (float)(r.y + r.h) / th);
     }
-    // Four mirrored copies of a quarter (top-right) make a disc centred on (cx, cy).
-    void quarterDisc(const std::string& n, float cx, float cy, float a) {
-        auto it = rects.find(n);
-        if (!tex || it == rects.end()) return;
-        const SDL_Rect& r = it->second;
-        float u0 = (float)r.x / tw, v0 = (float)r.y / th, u1 = (float)(r.x + r.w) / tw, v1 = (float)(r.y + r.h) / th;
-        float w = (float)r.w, h = (float)r.h;
-        gfx.drawRect(tex, cx, cy - h, w, h, {1, 1, 1, a}, u0, v0, u1, v1);
-        gfx.drawRect(tex, cx - w, cy - h, w, h, {1, 1, 1, a}, u1, v0, u0, v1);
-        gfx.drawRect(tex, cx, cy, w, h, {1, 1, 1, a}, u0, v1, u1, v0);
-        gfx.drawRect(tex, cx - w, cy, w, h, {1, 1, 1, a}, u1, v1, u0, v0);
-    }
-    void drawLeft(const std::string& n, float x, float cy, float a = 1, float sx = 1) {
-        auto it = rects.find(n);
-        if (it != rects.end()) draw(n, x + it->second.w * sx / 2, cy, a, sx, 1);
-    }
-    float width(const std::string& n) const {
-        auto it = rects.find(n);
-        return it == rects.end() ? 0 : (float)it->second.w;
-    }
-    // "m:ss.d"
-    void time(long frames, float cx, float cy, float a) {
-        long tenths = frames / 6;
-        std::string s = std::to_string(tenths / 600) + ":" + (tenths / 10 % 60 < 10 ? "0" : "") +
-                        std::to_string(tenths / 10 % 60) + "." + std::to_string(tenths % 10);
-        float w = 0;
-        for (char c : s) w += c == ':' || c == '.' ? 8 : 20;
-        float x = cx - w / 2;
-        for (char c : s) {
-            std::string n = c == ':' ? "num_colon" : c == '.' ? "num_dot" : std::string("num_") + c;
-            float cw = c == ':' || c == '.' ? 8 : 20;
-            draw(n, x + cw / 2, cy, a);
-            x += cw;
-        }
-    }
 };
-
-// Frames of one chapter, decoded by replaying it, kept every kStride frames.
-constexpr int kStride = 2;
-
-struct ChapterFrames {
-    int chapter = -1;
-    std::vector<std::vector<uint8_t>> rgba;
-    std::vector<std::pair<unsigned, unsigned>> size;
-};
-
-static void decodeChapter(RetroCore& core, const Rollback& rb, int ci, ChapterFrames& out) {
-    out.chapter = ci;
-    out.rgba.clear();
-    out.size.clear();
-    const Chapter& c = rb[ci];
-    core.unserialize(c.state);
-    for (size_t f = 0; f < c.pads.size(); ++f) {
-        core.setButtons(0, c.pads[f] & 0xffff);
-        core.setButtons(1, c.pads[f] >> 16);
-        core.runFrame();
-        if (f % kStride == 0) {
-            out.rgba.push_back(core.frame());
-            out.size.push_back({core.width(), core.height()});
-        }
-    }
-}
-
-// Puts the core at frame pos of the rollback (pads replayed), and trims the
-// rollback to end there.
-static void seekTo(RetroCore& core, Rollback& rb, long pos) {
-    long base = 0;
-    for (size_t i = 0; i < rb.size(); ++i) {
-        long n = (long)rb[i].pads.size();
-        if (pos <= base + n || i + 1 == rb.size()) {
-            long k = std::min(n, pos - base);
-            core.unserialize(rb[i].state);
-            for (long f = 0; f < k; ++f) {
-                core.setButtons(0, rb[i].pads[f] & 0xffff);
-                core.setButtons(1, rb[i].pads[f] >> 16);
-                core.runFrame();
-            }
-            rb[i].pads.resize(k);
-            rb.resize(i + 1);
-            if (rb.back().pads.empty()) rb.pop_back();
-            return;
-        }
-        base += n;
-    }
-}
 
 // ---------------------------------------------------------------- the game
 
@@ -332,115 +242,191 @@ static bool pollWindow(SDL_Window* window, Input& input) {
 
 enum class RewindResult { Resume, Cancel, Quit };
 
-// canoe's rewind screen: hold L (or left) to go back, R (or right) forward,
-// Y to play or pause, Start or A to carry on from here after a count of
-// three, B to go back to the menu. Buttons go by label, as in the menu.
+// canoe's rewind screen, as canoe-shvc runs it (one step per frame):
+//   the replay plays from the oldest chapter towards the suspend point and
+//   stops there; Y pauses and plays it; L goes back to a chapter's start (2 s
+//   in, the one before), R on to the next, repeating while held; X back to
+//   this chapter's start; START fills a one-second gauge and play goes on
+//   from there; B goes back to the menu.
+// Positions and sprites are canoe's, in its 1280x720 space.
 static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input, Audio& audio, RetroCore& core,
-                                 Screen& screen, Rollback& rb, const std::string& uiDir, long& posOut) {
+                                 Screen& screen, const Rollback& rb, const std::vector<uint8_t>& finalState,
+                                 const std::string& uiDir, float volume, int& chapterOut, long& frameOut) {
     Atlas ui(gfx, uiDir);
-    const long total = rollbackFrames(rb);
-    double pos = (double)total;
-    ChapterFrames cache;
-    bool playing = false;
-    double held = 0, countdown = -1;
-    Uint64 last = SDL_GetPerformanceCounter();
-    const double freq = (double)SDL_GetPerformanceFrequency();
-    std::string snd = uiDir + "/";
-    auto sfx = [&](const char* n) { audio.play(snd + n); };
+    const std::string snd = uiDir + "/";
     for (const char* n : {"SE_SYS_Cancel.wav", "SE_SYS_Click_Replay.wav", "SE_SYS_Click.wav", "SE_SYS_Count.wav",
                           "SE_SYS_Cursor.wav"})
         audio.load(snd + n);
-    input.freeze();
+    auto sfx = [&](const char* n) { audio.play(snd + n); };
 
+    // The chapters, then the suspend point itself as a last one of no length.
+    const int count = (int)rb.size() + 1;
+    auto len = [&](int c) { return c < (int)rb.size() ? (long)rb[c].pads.size() : 0L; };
+    long total = 0;
+    for (int c = 0; c < count; ++c) total += len(c);
+
+    int chapter = 0;
+    long frame = 0;
+    bool stopped = false;  // Y: the player paused it
+    bool paused = false;   // nothing runs (stopped, at the end, counting, leaving)
+    int countdown = 0, leaving = 0;
+    float blink = 0, lTimer = 16 / 60.0f, rTimer = 16 / 60.0f;
+    bool lWas = true, rWas = true;  // a button held on the way in isn't a press
+
+    auto seek = [&](int c) {
+        chapter = c;
+        frame = 0;
+        core.unserialize(c < (int)rb.size() ? rb[c].state : finalState);
+    };
+    seek(0);
+    audio.clearGameAudio();
+    input.freeze();
+    std::vector<int16_t> scaled;
+
+    double acc = 0;
+    Uint64 last = SDL_GetPerformanceCounter();
+    const double freq = (double)SDL_GetPerformanceFrequency();
     while (true) {
         if (pollWindow(window, input)) return RewindResult::Quit;
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = std::min(0.1, (now - last) / freq);
         last = now;
+        if (input.fixedStep) dt = 1.0 / 60.0;
+        acc += dt;
+        const double step = 1.0 / core.fps();
+        const bool lDown = input.down(Btn::L) || input.down(Btn::ZL);
+        const bool rDown = input.down(Btn::R) || input.down(Btn::ZR);
+        bool first = true;  // presses count on the first step of a draw only
 
-        bool back = input.down(Btn::L) || input.down(Btn::Left) || input.down(Btn::ZL);
-        bool fwd = input.down(Btn::R) || input.down(Btn::Right) || input.down(Btn::ZR);
-        if (countdown < 0) {
-            if (back || fwd) {
-                if (held == 0) sfx("SE_SYS_Cursor.wav");
-                held += dt;
-                playing = false;
-                double speed = held < 1 ? 1 : held < 3 ? 3 : 6;  // x real time
-                pos += (fwd ? 1 : -1) * speed * 60 * dt;
-            } else {
-                held = 0;
-            }
-            if (input.pressed(Btn::Y)) {
-                playing = !playing;
-                sfx("SE_SYS_Click.wav");
-            }
-            if (playing) pos += 60 * dt;
-            if (input.pressed(Btn::Plus) || input.pressed(Btn::A)) {
-                countdown = 3;
-                playing = false;
-                sfx("SE_SYS_Click_Replay.wav");
-            } else if (input.pressed(Btn::B) || input.pressed(Btn::Home)) {
-                sfx("SE_SYS_Cancel.wav");
-                return RewindResult::Cancel;
-            }
-        } else {
-            double before = countdown;
-            countdown -= dt * 1.5;
-            if (std::ceil(before) != std::ceil(countdown) && countdown > 0) sfx("SE_SYS_Count.wav");
-            if (countdown <= 0) {
-                posOut = (long)pos;
+        for (int steps = 0; acc >= step && steps < 4; ++steps, acc -= step) {
+            if (leaving && --leaving == 0) return RewindResult::Cancel;
+            if (countdown && --countdown == 0) {
+                chapterOut = chapter;
+                frameOut = frame;
                 return RewindResult::Resume;
             }
-            if (input.pressed(Btn::B)) countdown = -1;  // changed their mind
-        }
-        pos = std::clamp(pos, 0.0, (double)total);
-        if (pos >= total && playing) playing = false;
-
-        // The frame at pos.
-        long p = std::min((long)pos, total - 1), base = 0;
-        int ci = 0;
-        for (; ci + 1 < (int)rb.size() && p >= base + (long)rb[ci].pads.size(); ++ci) base += (long)rb[ci].pads.size();
-        if (cache.chapter != ci) decodeChapter(core, rb, ci, cache);
-        size_t k = std::min(cache.rgba.size() - 1, (size_t)((p - base) / kStride));
-        if (!cache.rgba.empty()) screen.upload(cache.rgba[k].data(), cache.size[k].first, cache.size[k].second);
-
-        gfx.beginFrame({0, 0, 0, 1});
-        screen.draw(1, countdown < 0 ? 0.25f : 0.45f);
-        float gx, gy, gw, gh;
-        screen.rect(gx, gy, gw, gh);
-        const float cx = kCanvasW / 2.0f;
-        if (countdown < 0) {
-            // Big arrows at the sides light up while held.
-            ui.draw(back ? "arrow_L_on" : "arrow_L_off", gx - 70, kCanvasH / 2.0f);
-            ui.draw(fwd ? "arrow_R_on" : "arrow_R_off", gx + gw + 70, kCanvasH / 2.0f);
-            // Seek bar with a mark at every chapter.
-            float bw = gw - 160, bx = cx - bw / 2, by = kCanvasH - 110;
-            gfx.drawRect(0, bx, by - 3, bw, 6, {1, 1, 1, 0.35f});
-            float played = total ? bw * (float)(pos / total) : 0;
-            gfx.drawRect(0, bx, by - 3, played, 6, {1, 1, 1, 0.95f});
-            long acc = 0;
-            for (size_t i = 0; i + 1 < rb.size(); ++i) {
-                acc += (long)rb[i].pads.size();
-                ui.draw("seekbar_chapter", bx + bw * (float)acc / total, by);
+            if (!countdown && !leaving && first) {
+                if (input.pressed(Btn::Y) && chapter < count - 1) {
+                    stopped = paused = !stopped;
+                    sfx(stopped ? "SE_SYS_Click.wav" : "SE_SYS_Click_Replay.wav");
+                }
+                auto moved = [&] {
+                    paused = stopped;
+                    blink = 0;
+                    sfx("SE_SYS_Cursor.wav");
+                };
+                if (input.pressed(Btn::X)) {
+                    if (chapter == count - 1 && chapter != 0) seek(chapter - 1), moved();
+                    else if (frame != 0) seek(chapter), moved();
+                } else if (lDown && (!lWas || lTimer > 0.35f)) {
+                    if (chapter != 0 || frame != 0) {
+                        int c = chapter;
+                        if (!stopped) {
+                            // Playing: at least two seconds back.
+                            for (long back = frame; c != 0 && back <= 119; back += len(c)) --c;
+                        } else if (frame == 0) {
+                            --c;
+                        }
+                        seek(c);
+                        moved();
+                        lTimer = 0;
+                    }
+                } else if (rDown && (!rWas || rTimer > 0.35f)) {
+                    if (chapter < count - 1) {
+                        seek(chapter + 1);
+                        moved();
+                        rTimer = 0;
+                    }
+                }
+                if (input.pressed(Btn::Plus)) {
+                    countdown = 60;
+                    paused = true;
+                    sfx("SE_SYS_Count.wav");
+                } else if (input.pressed(Btn::B) || input.pressed(Btn::Home)) {
+                    leaving = 10;
+                    paused = true;
+                    sfx("SE_SYS_Cancel.wav");
+                }
+                lWas = lDown, rWas = rDown;
+                first = false;
             }
-            ui.draw("seekbar_arrow", bx + played, by - 16);
-            ui.time((long)pos, cx, by + 40, 1);
-            // Hints: L/R rewind, Y play/stop, START resume, B back.
-            float hy = 66;
-            ui.draw("icon_L", gx + 80, hy);
-            ui.draw("icon_R", gx + 170, hy);
-            ui.draw("icon_Y", gx + 250, hy);
-            ui.draw(playing ? "icon_stop" : "icon_play", gx + 290, hy);
-            ui.draw("icon_start", gx + gw - 260, hy);
-            ui.draw("icon_gameStart", gx + gw - 196, hy);
-            ui.draw("icon_B", gx + gw - 130, hy);
-            ui.draw("icon_back", gx + gw - 92, hy);
+            if (paused) continue;
+            // Play on.
+            if (frame < len(chapter)) {
+                uint32_t p = rb[chapter].pads[frame++];
+                core.setButtons(0, p & 0xffff);
+                core.setButtons(1, p >> 16);
+                core.runFrame();
+                auto& a = core.audio();
+                if (audio.gameQueued() < 48000 / 8) {
+                    scaled.resize(a.size());
+                    for (size_t i = 0; i < a.size(); ++i) scaled[i] = (int16_t)(a[i] * volume);
+                    audio.pushGameAudio(scaled.data(), scaled.size() / 2, core.sampleRate());
+                }
+            } else if (chapter < count - 1) {
+                seek(chapter + 1);
+                if (chapter == count - 1) paused = true;  // the suspend point: stop there
+            }
+        }
+        if (acc > step * 4) acc = 0;
+        if (first) lWas = lDown, rWas = rDown;
+
+        screen.upload(core.frame().data(), core.width(), core.height());
+        gfx.beginFrame({0, 0, 0, 1});
+        screen.draw(1);
+        // Black over all but the 878x672 middle.
+        gfx.drawRect(0, 0, 0, 201, kCanvasH, {0, 0, 0, 1});
+        gfx.drawRect(0, 1079, 0, 201, kCanvasH, {0, 0, 0, 1});
+        gfx.drawRect(0, 201, 0, 878, 24, {0, 0, 0, 1});
+        gfx.drawRect(0, 201, 696, 878, 24, {0, 0, 0, 1});
+
+        if (countdown) {
+            ui.draw("count_gauge", 129, 95);
+            ui.draw("count_bar", 72, 95, 1, (1 - countdown / 60.0f) * 114 / 3, 0);
         } else {
-            // A dark disc (round_black is its top-right quarter) behind the count.
-            int n = std::max(1, (int)std::ceil(countdown));
-            float cy = kCanvasH / 2.0f;
-            ui.quarterDisc("round_black", cx, cy, 0.75f);
-            ui.draw("count_0" + std::to_string(std::min(n, 3)), cx, cy, 1, 1.5f, 1.5f);
+            const float f = 1 / 60.0f;
+            lTimer += f, rTimer += f;
+            // How far behind the suspend point, mm:ss.cc.
+            long pos = frame;
+            for (int c = 0; c < chapter; ++c) pos += len(c);
+            long cs = std::lround((total - pos) * 100 / 60.0), s = cs / 100;
+            auto digit = [&](long d, float x) { ui.draw("num_" + std::to_string(d % 10), x, 83); };
+            digit(cs, 1202);
+            digit(cs / 10, 1184);
+            digit(s % 60, 1160);
+            digit(s % 60 / 10, 1142);
+            digit(s / 60, 1118);
+            digit(s / 600, 1100);
+            ui.draw("num_colon", 1130, 83);
+            ui.draw("num_dot", 1172, 83);
+            // The seek bar: played part, chapter marks, and the arrow under it,
+            // blinking while paused.
+            float ratio = total ? (float)pos / total : 1;
+            ui.draw("seekbar", 1151, 111);
+            ui.draw("seekbar_played", 1094, 111, 1, ratio * 114 / 3, 0);
+            long cum = 0;
+            for (int c = 0; c < count - 1; ++c) {
+                ui.draw("seekbar_chapter", 1094 + (float)(int)(-2 + (total ? cum * 114.0f / total : 0)), 111, 1, 1, 0);
+                cum += len(c);
+            }
+            blink += f;
+            float arrowA = 1;
+            if (!paused || blink >= 1) blink = 0;
+            else arrowA = blink < 0.5f ? 1 : 0;
+            ui.draw("seekbar_arrow", std::round(1094 + ratio * 114 + 1), 124, arrowA);
+            ui.draw("icon_L", 130, 410);
+            ui.draw("icon_R", 1150, 410);
+            ui.draw(lTimer < 0.1333f ? "arrow_L_on" : "arrow_L_off", 130, 320);
+            ui.draw(rTimer < 0.1333f ? "arrow_R_on" : "arrow_R_off", 1150, 320);
+            ui.draw("icon_start", 112, 579);
+            ui.draw("icon_colon", 157, 579);
+            ui.draw("icon_gameStart", 175, 579);
+            ui.draw("icon_Y", 133, 621);
+            ui.draw("icon_colon", 157, 621);
+            ui.draw(stopped || paused ? "icon_play" : "icon_stop", 175, 621);
+            ui.draw("icon_B", 133, 663);
+            ui.draw("icon_colon", 157, 663);
+            ui.draw("icon_back", 175, 663);
         }
         gfx.endFrame();
     }
@@ -484,19 +470,22 @@ GameResult runGame(SDL_Window* window, Renderer& gfx, Input& input, Audio& audio
             return res;
         }
         if (cmd.rollbackMode == "replay") {
-            if (rb.empty()) {
-                // Nothing to rewind through: the suspend point is all there is.
-            } else {
-                long pos = 0;
+            if (!rb.empty()) {
+                int c = 0;
+                long f = 0;
                 std::string uiDir = paths.rootfs + "/usr/share/canoe/rollback-ui";
-                audio.clearGameAudio();
-                RewindResult r = rewindScreen(window, gfx, input, audio, core, screen, rb, uiDir, pos);
+                const float vol = std::clamp(title.volume / 100.0f, 0.0f, 1.0f);
+                RewindResult r = rewindScreen(window, gfx, input, audio, core, screen, rb, finalState, uiDir, vol, c, f);
                 if (r == RewindResult::Quit) {
                     res.quit = true;
                     return res;
                 }
                 if (r == RewindResult::Cancel) return res;  // no new suspend point: the menu keeps the old one
-                seekTo(core, rb, pos);
+                // Play goes on from there: what came after is forgotten.
+                if (c < (int)rb.size()) {
+                    rb[c].pads.resize(f);
+                    rb.resize(f ? c + 1 : c);
+                }
             }
         }
     } else if (demo && cmd.stateIn.size() > 6 && cmd.stateIn.substr(cmd.stateIn.size() - 6) == ".break") {
