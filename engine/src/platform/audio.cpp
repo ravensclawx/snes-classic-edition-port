@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace oc {
 
@@ -172,6 +173,19 @@ void Audio::mix(float* out, int frames) {
         }
     }
     std::erase_if(voices_, [](const Voice& v) { return !v.loop && v.pos >= v.clip->samples.size() / 2; });
+    static const bool dbg = getenv("OC_AUDIO_DEBUG");
+    if (dbg) {
+        static Uint32 lastT = 0;
+        static long under = 0, calls = 0;
+        ++calls;
+        if ((size_t)frames > ringCount_) under += frames - (long)ringCount_;
+        Uint32 t = SDL_GetTicks();
+        if (t - lastT > 1000) {
+            std::fprintf(stderr, "[audio] queued=%zu underrun=%ld calls=%ld voices=%zu master=%.2f\n", ringCount_, under,
+                         calls, voices_.size(), master_);
+            lastT = t, under = 0, calls = 0;
+        }
+    }
     for (int i = 0; i < frames && ringCount_; ++i) {
         out[i * 2] += ring_[ringRead_ * 2] * master_;
         out[i * 2 + 1] += ring_[ringRead_ * 2 + 1] * master_;

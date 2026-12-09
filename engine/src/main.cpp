@@ -39,6 +39,7 @@ static void usage() {
         "  --core FILE           libretro SNES core (default " CLOVER_DEFAULT_CORE ")\n"
         "  --fullscreen          start fullscreen (F11 toggles)\n"
         "  --headless            no window and no sound\n"
+        "  --prepare-roms        write every game's ROM to the cache (sound samples put back) and quit\n"
         "  --frames N            quit the menu after N frames\n"
         "  --press F:BTN[:N]     hold BTN (a,b,up,down,left,right,plus,minus,home) for N frames from frame F\n"
         "  --shot F:FILE.png     save the canvas at menu frame F (repeatable)\n"
@@ -80,7 +81,7 @@ static int run(int argc, char** argv) {
     std::string corePath = CLOVER_DEFAULT_CORE;
     std::string scriptRoot;
     if (const char* e = std::getenv("CLOVER_SNES_SCRIPTS"); e && *e) scriptRoot = e;
-    bool fullscreen = false;
+    bool fullscreen = false, prepareRoms = false;
     long maxFrames = -1;
     std::vector<Press> presses;
     std::vector<std::pair<long, std::string>> shots;
@@ -101,6 +102,7 @@ static int run(int argc, char** argv) {
         else if (a == "--record") recordOut = next();
         else if (a == "--timeline") timelineFile = next();
         else if (a == "--fullscreen") fullscreen = true;
+        else if (a == "--prepare-roms") prepareRoms = true;
         else if (a == "--headless") {
             SDL_SetHint(SDL_HINT_VIDEODRIVER, "offscreen");
             SDL_SetHint(SDL_HINT_AUDIODRIVER, "dummy");
@@ -207,6 +209,10 @@ static int run(int argc, char** argv) {
 
     std::vector<mcp::Title> titles = mcp::scanGames(paths);
     std::printf("[mcp] %zu titles\n", titles.size());
+    if (prepareRoms) {
+        for (auto& t : titles) std::printf("%s\n", mcp::extractRom(paths, t).c_str());
+        return 0;
+    }
     mcp::MenuState state;
     bool quit = false;
     long totalFrames = 0;

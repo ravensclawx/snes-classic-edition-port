@@ -1,10 +1,12 @@
 #include "mcp/mcp.h"
 
 #include <algorithm>
+#include <climits>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <cstdint>
 #include <iterator>
 #include <map>
 #include <sstream>
@@ -81,13 +83,88 @@ std::vector<Title> scanGames(const Paths& p) {
 
 // .sfrom: a 0x30-byte header (u32 LE fields; [2] ROM offset, [3] end of ROM /
 // start of canoe's PCM block), the cartridge ROM, then canoe's extras.
+// The S-DSP's BRR decoder, one sample: s is the 4-bit nibble, p1/p2 the last
+// two outputs (halved, as the DSP keeps them). Returns the sample as stored
+// (doubled, 16 bits).
+static int brrSample(int s, int range, int filter, int p1, int p2) {
+    s = range <= 12 ? (s << range) >> 1 : (s >> 3) * 2048;
+    switch (filter) {
+    case 1: s += p1 + ((-p1) >> 4); break;
+    case 2: s += p1 * 2 + ((-p1 * 3) >> 5) - p2 + (p2 >> 4); break;
+    case 3: s += p1 * 2 + ((-p1 * 13) >> 6) - p2 + ((p2 * 3) >> 4); break;
+    }
+    s = std::clamp(s, -32768, 32767);
+    return (int16_t)(s * 2);
+}
+
+// Encodes 16 samples (as the DSP stores them) into a 9-byte BRR block that
+// decodes back to them, given the two samples before. flags: loop/end bits.
+static long brrEncode(const int16_t* pcm, int h1, int h2, uint8_t flags, uint8_t* out) {
+    long best = -1;
+    for (int filter = 0; filter < 4 && best != 0; ++filter) {
+        for (int range = 0; range <= 12 && best != 0; ++range) {
+            int p1 = h1 >> 1, p2 = h2 >> 1;
+            long err = 0;
+            uint8_t blk[9] = {(uint8_t)(range << 4 | filter << 2 | (flags & 3))};
+            for (int i = 0; i < 16; ++i) {
+                int bn = 0, bv = 0, be = INT32_MAX;
+                for (int n = -8; n < 8; ++n) {
+                    int v = brrSample(n, range, filter, p1, p2), e = std::abs(v - pcm[i]);
+                    if (e < be) be = e, bn = n, bv = v;
+                }
+                err += be;
+                blk[1 + i / 2] |= (uint8_t)((bn & 15) << (i & 1 ? 0 : 4));
+                p2 = p1, p1 = bv >> 1;
+            }
+            if (best < 0 || err < best) {
+                best = err;
+                std::memcpy(out, blk, 9);
+            }
+        }
+    }
+    return best;
+}
+
+// The SNES Classic's ROMs have their sound samples taken out: each 9-byte BRR
+// block is "PCMF", a 24-bit sample index into the .sfrom's PCM section (the
+// block decoded, big-endian 16-bit) and the block's flags, for canoe to read
+// as PCM. Any other emulator hears near silence, so put the BRR back.
+static int restoreBrr(std::string& rom, const std::string& pcmData) {
+    const size_t nPcm = pcmData.size() / 2;
+    std::vector<int16_t> pcm(nPcm);
+    for (size_t i = 0; i < nPcm; ++i)
+        pcm[i] = (int16_t)((uint8_t)pcmData[i * 2] << 8 | (uint8_t)pcmData[i * 2 + 1]);
+    int n = 0, inexact = 0;
+    for (size_t o = 0; o + 9 <= rom.size(); ++o) {
+        if (rom.compare(o, 4, "PCMF") != 0) continue;
+        size_t idx = (uint8_t)rom[o + 4] | (uint8_t)rom[o + 5] << 8 | (size_t)(uint8_t)rom[o + 6] << 16;
+        if (idx + 16 > nPcm) continue;
+        int h1 = idx >= 1 ? pcm[idx - 1] : 0, h2 = idx >= 2 ? pcm[idx - 2] : 0;
+        uint8_t flags = (uint8_t)rom[o + 7], blk[9];
+        long err = brrEncode(&pcm[idx], h1, h2, flags, blk);
+        // At a sample's start the samples before belong to another one.
+        if (err) {
+            uint8_t alt[9];
+            long e0 = brrEncode(&pcm[idx], 0, 0, flags, alt);
+            if (e0 < err) err = e0, std::memcpy(blk, alt, 9);
+        }
+        std::memcpy(&rom[o], blk, 9);
+        if (err) ++inexact;
+        ++n;
+        o += 8;
+    }
+    if (inexact) std::printf("[mcp] %d of %d sound blocks approximate\n", inexact, n);
+    return n;
+}
+
 std::string extractRom(const Paths& p, const Title& t) {
     std::error_code ec;
     fs::create_directories(p.romCache(), ec);
-    std::string out = p.romCache() + "/" + t.code + ".sfc";
+    std::string out = p.romCache() + "/" + t.code + ".brr.sfc";  // .brr: samples put back
     if (fs::exists(out, ec) && fs::file_size(out, ec) > 0 &&
         fs::last_write_time(out, ec) >= fs::last_write_time(t.rom, ec))
         return out;
+    fs::remove(p.romCache() + "/" + t.code + ".sfc", ec);
     std::ifstream in(t.rom, std::ios::binary);
     std::string d((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     auto u32 = [&](size_t o) {
@@ -95,13 +172,18 @@ std::string extractRom(const Paths& p, const Title& t) {
                                        (uint32_t)(uint8_t)d[o + 2] << 16 | (uint32_t)(uint8_t)d[o + 3] << 24
                                  : 0u;
     };
-    uint32_t start = u32(8), end = u32(12);
+    uint32_t start = u32(8), end = u32(12), pcmEnd = u32(16);
     if (d.size() < 0x30 || u32(0) != 0x100 || start < 0x30 || end <= start || end > d.size()) {
         std::fprintf(stderr, "[mcp] %s: not an sfrom\n", t.rom.c_str());
         return "";
     }
+    std::string rom = d.substr(start, end - start);
+    if (pcmEnd > end && pcmEnd <= d.size()) {
+        int n = restoreBrr(rom, d.substr(end, pcmEnd - end));
+        std::printf("[mcp] %s: %d sound sample blocks put back\n", t.code.c_str(), n);
+    }
     std::ofstream o(out, std::ios::binary);
-    o.write(d.data() + start, end - start);
+    o.write(rom.data(), (std::streamsize)rom.size());
     return o ? out : "";
 }
 
