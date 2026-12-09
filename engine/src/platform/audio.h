@@ -4,6 +4,7 @@
 // A separate ring buffer takes the emulator's audio (resampled on push).
 #include <SDL.h>
 
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -40,6 +41,11 @@ public:
     size_t gameQueued() const;
     void clearGameAudio();
 
+    // Recording: the device stops, and each recordFrame() mixes one 60 fps
+    // frame's worth (800 frames) as float stereo into `raw`.
+    void recordTo(FILE* raw);
+    void recordFrame();
+
 private:
     struct Clip {
         std::vector<float> samples;  // stereo interleaved, 48 kHz
@@ -60,6 +66,7 @@ private:
     mutable std::mutex mu_;
     VoiceId next_ = 1;
     float master_ = 1;
+    FILE* record_ = nullptr;
 
     std::vector<float> ring_;  // game audio, stereo 48 kHz
     size_t ringRead_ = 0, ringWrite_ = 0, ringCount_ = 0;

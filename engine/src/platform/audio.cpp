@@ -144,6 +144,18 @@ void Audio::clearGameAudio() {
     lastL_ = lastR_ = 0;
 }
 
+void Audio::recordTo(FILE* raw) {
+    record_ = raw;
+    if (device_) SDL_PauseAudioDevice(device_, raw ? 1 : 0);
+}
+
+void Audio::recordFrame() {
+    if (!record_) return;
+    float out[800 * 2] = {};
+    mix(out, 800);
+    std::fwrite(out, sizeof out, 1, record_);
+}
+
 void SDLCALL Audio::callback(void* self, Uint8* stream, int len) {
     auto* a = static_cast<Audio*>(self);
     int frames = len / (int)(sizeof(float) * 2);

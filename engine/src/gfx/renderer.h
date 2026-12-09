@@ -6,6 +6,8 @@
 // SDL_Renderer has no wrapping samplers.
 #include <SDL.h>
 
+#include <functional>
+
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -66,6 +68,7 @@ public:
     void captureNextFrame(const std::string& path) { capturePath_ = path; }
     // Write every finished canvas (raw RGBA) to a pipe, e.g. into ffmpeg.
     void recordTo(FILE* pipe) { record_ = pipe; }
+    void onRecordedFrame(std::function<void()> f) { onRecorded_ = std::move(f); }
     // Canvas pixels of the last finished frame (RGBA), for suspend thumbnails.
     bool readCanvas(std::vector<uint8_t>& rgba);
 
@@ -73,6 +76,7 @@ public:
 
 private:
     FILE* record_ = nullptr;
+    std::function<void()> onRecorded_;
     struct Texture {
         SDL_Texture* tex = nullptr;
         uint32_t w = 0, h = 0;

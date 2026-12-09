@@ -175,6 +175,8 @@ static int run(int argc, char** argv) {
     // into ffmpeg, driven by a timeline of "FRAME BUTTON [FRAMES]" lines (and
     // "end FRAME"), counted across the menu and games.
     FILE* recPipe = nullptr;
+    FILE* recAudio = nullptr;
+    const std::string recVideo = recordOut + ".video.mp4", recRaw = recordOut + ".audio.f32";
 #ifndef __SWITCH__
     if (!recordOut.empty()) {
         std::vector<Input::ScriptPress> tl;
@@ -201,9 +203,13 @@ static int run(int argc, char** argv) {
         input.setScript(std::move(tl), end);
         std::string cmd = "ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba -s " + std::to_string((int)kCanvasW) +
                           "x" + std::to_string((int)kCanvasH) +
-                          " -r 60 -i - -c:v libx264 -preset fast -crf 14 -pix_fmt yuv420p '" + recordOut + "'";
+                          " -r 60 -i - -c:v libx264 -preset fast -crf 14 -pix_fmt yuv420p '" + recVideo + "'";
         recPipe = popen(cmd.c_str(), "w");
         gfx.recordTo(recPipe);
+        // The sound, in step with the frames.
+        recAudio = std::fopen(recRaw.c_str(), "wb");
+        audio.recordTo(recAudio);
+        gfx.onRecordedFrame([&audio] { audio.recordFrame(); });
     }
 #endif
 
@@ -306,7 +312,13 @@ static int run(int argc, char** argv) {
     gfx.shutdown();
     SDL_DestroyWindow(win);
 #ifndef __SWITCH__
-    if (recPipe) gfx.recordTo(nullptr), pclose(recPipe);
+    if (recPipe) {
+        gfx.recordTo(nullptr), pclose(recPipe);
+        std::fclose(recAudio);
+        std::string mux = "ffmpeg -loglevel error -y -i '" + recVideo + "' -f f32le -ar 48000 -ac 2 -i '" + recRaw +
+                          "' -c:v copy -c:a aac -b:a 192k -shortest '" + recordOut + "'";
+        if (std::system(mux.c_str()) == 0) std::remove(recVideo.c_str()), std::remove(recRaw.c_str());
+    }
 #endif
     SDL_Quit();
     return 0;

@@ -335,6 +335,7 @@ void Renderer::endFrame() {
     if (record_) {
         std::vector<uint8_t> px;
         if (readCanvas(px)) std::fwrite(px.data(), 1, px.size(), record_);
+        if (onRecorded_) onRecorded_();
     }
     if (!capturePath_.empty()) {
         std::vector<uint8_t> px;

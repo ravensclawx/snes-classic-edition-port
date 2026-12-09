@@ -80,7 +80,8 @@ Options:
 
 `--record OUT.mp4 --timeline FILE` renders every frame at a fixed 60 fps
 into ffmpeg, driven by a timeline of `FRAME BUTTON [FRAMES]` lines and an
-`end FRAME` line. The frame count runs across the menu and games alike.
+`end FRAME` line. The frame count runs across the menu and games alike, and
+the sound is recorded in step with the picture.
 
 To build against the system's LuaJIT 2.1 instead (the same script path as the
 Switch, handy for testing it), add `-DCLOVER_LUAJIT21=ON` and use a separate
@@ -148,9 +149,9 @@ switch/               Switch build and SD card staging
 
 ## Licence
 
-GPL-2.0-or-later (see `LICENSE`). The Switch build links snes9x, whose
-licence is non-commercial and not GPL-compatible: build the `.nro` for
-yourself rather than distributing it.
+MIT (see `LICENSE`). The Switch `.nro` links snes9x, so it also comes under
+snes9x's licence: free for non-commercial use, with its licence text included
+(the release zip has it as `snes9x-license.txt`).
 
 ## Legal
 
