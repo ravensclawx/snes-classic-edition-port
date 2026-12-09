@@ -227,6 +227,18 @@ struct Atlas {
         gfx.drawRect(tex, cx - w / 2, cy - h / 2, w, h, {1, 1, 1, a}, (float)r.x / tw, (float)r.y / th,
                      (float)(r.x + r.w) / tw, (float)(r.y + r.h) / th);
     }
+    // Four mirrored copies of a quarter (top-right) make a disc centred on (cx, cy).
+    void quarterDisc(const std::string& n, float cx, float cy, float a) {
+        auto it = rects.find(n);
+        if (!tex || it == rects.end()) return;
+        const SDL_Rect& r = it->second;
+        float u0 = (float)r.x / tw, v0 = (float)r.y / th, u1 = (float)(r.x + r.w) / tw, v1 = (float)(r.y + r.h) / th;
+        float w = (float)r.w, h = (float)r.h;
+        gfx.drawRect(tex, cx, cy - h, w, h, {1, 1, 1, a}, u0, v0, u1, v1);
+        gfx.drawRect(tex, cx - w, cy - h, w, h, {1, 1, 1, a}, u1, v0, u0, v1);
+        gfx.drawRect(tex, cx, cy, w, h, {1, 1, 1, a}, u0, v1, u1, v0);
+        gfx.drawRect(tex, cx - w, cy, w, h, {1, 1, 1, a}, u1, v1, u0, v0);
+    }
     void drawLeft(const std::string& n, float x, float cy, float a = 1, float sx = 1) {
         auto it = rects.find(n);
         if (it != rects.end()) draw(n, x + it->second.w * sx / 2, cy, a, sx, 1);
@@ -322,7 +334,7 @@ enum class RewindResult { Resume, Cancel, Quit };
 
 // canoe's rewind screen: hold L (or left) to go back, R (or right) forward,
 // Y to play or pause, Start or A to carry on from here after a count of
-// three, B to go back to the menu.
+// three, B to go back to the menu. Buttons go by label, as in the menu.
 static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input, Audio& audio, RetroCore& core,
                                  Screen& screen, Rollback& rb, const std::string& uiDir, long& posOut) {
     Atlas ui(gfx, uiDir);
@@ -330,7 +342,7 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
     double pos = (double)total;
     ChapterFrames cache;
     bool playing = false;
-    double held = 0, countdown = -1, t = 0;
+    double held = 0, countdown = -1;
     Uint64 last = SDL_GetPerformanceCounter();
     const double freq = (double)SDL_GetPerformanceFrequency();
     std::string snd = uiDir + "/";
@@ -345,7 +357,6 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
         Uint64 now = SDL_GetPerformanceCounter();
         double dt = std::min(0.1, (now - last) / freq);
         last = now;
-        t += dt;
 
         bool back = input.down(Btn::L) || input.down(Btn::Left) || input.down(Btn::ZL);
         bool fwd = input.down(Btn::R) || input.down(Btn::Right) || input.down(Btn::ZR);
@@ -359,17 +370,16 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
             } else {
                 held = 0;
             }
-            // Y on a Super NES pad is the left face button.
-            if (input.pressed(Btn::X)) {
+            if (input.pressed(Btn::Y)) {
                 playing = !playing;
                 sfx("SE_SYS_Click.wav");
             }
             if (playing) pos += 60 * dt;
-            if (input.pressed(Btn::Plus) || input.pressed(Btn::B)) {  // Start, or A (right face button)
+            if (input.pressed(Btn::Plus) || input.pressed(Btn::A)) {
                 countdown = 3;
                 playing = false;
                 sfx("SE_SYS_Click_Replay.wav");
-            } else if (input.pressed(Btn::A) || input.pressed(Btn::Home)) {  // B (bottom face button)
+            } else if (input.pressed(Btn::B) || input.pressed(Btn::Home)) {
                 sfx("SE_SYS_Cancel.wav");
                 return RewindResult::Cancel;
             }
@@ -381,7 +391,7 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
                 posOut = (long)pos;
                 return RewindResult::Resume;
             }
-            if (input.pressed(Btn::A)) countdown = -1;  // changed their mind
+            if (input.pressed(Btn::B)) countdown = -1;  // changed their mind
         }
         pos = std::clamp(pos, 0.0, (double)total);
         if (pos >= total && playing) playing = false;
@@ -414,7 +424,7 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
                 ui.draw("seekbar_chapter", bx + bw * (float)acc / total, by);
             }
             ui.draw("seekbar_arrow", bx + played, by - 16);
-            ui.time((long)pos - total, cx, by + 40, 1);  // how far back
+            ui.time((long)pos, cx, by + 40, 1);
             // Hints: L/R rewind, Y play/stop, START resume, B back.
             float hy = 66;
             ui.draw("icon_L", gx + 80, hy);
@@ -426,11 +436,11 @@ static RewindResult rewindScreen(SDL_Window* window, Renderer& gfx, Input& input
             ui.draw("icon_B", gx + gw - 130, hy);
             ui.draw("icon_back", gx + gw - 92, hy);
         } else {
+            // A dark disc (round_black is its top-right quarter) behind the count.
             int n = std::max(1, (int)std::ceil(countdown));
-            float frac = (float)(countdown - std::floor(countdown));
-            ui.draw("round_black", cx, kCanvasH / 2.0f, 0.8f);
-            ui.draw("round_bar", cx, kCanvasH / 2.0f, 1, 1 + frac * 0.15f, 1 + frac * 0.15f);
-            ui.draw("count_0" + std::to_string(std::min(n, 3)), cx, kCanvasH / 2.0f);
+            float cy = kCanvasH / 2.0f;
+            ui.quarterDisc("round_black", cx, cy, 0.75f);
+            ui.draw("count_0" + std::to_string(std::min(n, 3)), cx, cy, 1, 1.5f, 1.5f);
         }
         gfx.endFrame();
     }
